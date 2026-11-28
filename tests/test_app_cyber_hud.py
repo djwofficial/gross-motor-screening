@@ -137,7 +137,7 @@ def test_result_box_and_sidebar_with_show_score(tmp_path, fake_clock):
     r.now = 12.6  # the box has landed: the new row is in the sidebar
     texts = screen.render(r, "camera", show_score=True).texts
     assert "T2 HOP" in texts and "T1 STAND" in texts and "OBSERVATIONS" not in texts
-    assert "Reference only, not a diagnosis." in texts
+    assert "Reference only, not a diagnosis." not in texts
 
 
 def test_testing_mode_shows_task_but_never_a_score(tmp_path, fake_clock):

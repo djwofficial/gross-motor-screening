@@ -127,7 +127,7 @@ def canvas_size(screen: tuple[int, int]) -> tuple[int, int]:
     return int(round(w * k / 2)) * 2, int(round(h * k / 2)) * 2
 
 
-WINDOW_TITLE = "Gross motor screening (screening aid, not a diagnosis)"
+WINDOW_TITLE = "Gross motor screening"
 
 
 def _bgr(hex_colour: str) -> tuple[int, int, int]:
@@ -1375,9 +1375,7 @@ def _top_bar(cv: Canvas, runner, now: float) -> None:
     cv.poly([(x0, cy - 9), (x0 + 9, cy - 9), (x0, cy)], ACCENT, 1.0, thickness=-1)
     title = "GROSS MOTOR SCREENING"
     w_title = cv.text(x0 + 16, cy, title, 15, "display", TEXT, "lm", shadow=True, neon=0.3)
-    sub = "Screening aid · not a diagnosis"
-    cv.text(x0 + 16, cy + 21, sub, 14, "medium", DIM, "lm", shadow=True)
-    limit = x0 + 16 + max(w_title, measure(sub, 14, "medium")) + 24
+    limit = x0 + 16 + w_title + 24
 
     paused = c.state == "idle" and bool(getattr(c, "paused", False))
     if paused:
@@ -2098,7 +2096,6 @@ def _history_rows(
         if r.get("try") and r.get("headline"):
             cv.text(x + w - 12, y + 34, f"Try #{int(r['try'])}", 13, "medium", FAINT, "rm")
         y += SIDEBAR_ROW_H
-    cv.text(x, y + 4, "Reference only, not a diagnosis.", 13, "medium", FAINT, shadow=True)
 
 
 def _summary_moment(cv: Canvas, summary: dict, a: float) -> None:
@@ -2159,7 +2156,6 @@ def _summary_moment(cv: Canvas, summary: dict, a: float) -> None:
         cv.text(cx + 22, y, word, 26, "bold", col, "lm", alpha=a, glow=0.7, neon=0.4)
         cv.text(cx + 22, y + 24, small, 15, "regular", DIM, "lm", alpha=a, glow=0.7)
         y += 64
-    cv.text(cx, y + 10, "Reference only, not a diagnosis.", 13, "regular", FAINT, "cm", alpha=a)
 
 
 # ---------------------------------------------------------------------- the HUD of one picture

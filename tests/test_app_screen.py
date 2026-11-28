@@ -130,7 +130,9 @@ def test_testing_mode_draws_no_score_but_show_score_does(tmp_path):
     for word in SCORE_WORDS:
         assert word not in joined, word
     shown = " ".join(screen.render(r, "camera", show_score=True).texts)
-    assert "LAST SAVED TRY" in shown and "Reference only, not a diagnosis." in shown
+    assert "LAST SAVED TRY" in shown
+    assert "Screening aid" not in shown and "not a diagnosis" not in shown
+    assert screen.WINDOW_TITLE == "Gross motor screening"
 
 
 def test_text_wrap_and_fonts():
