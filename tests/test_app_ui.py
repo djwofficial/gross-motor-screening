@@ -99,6 +99,8 @@ def test_manual_mode_all_keys(tmp_path):
     for _ in range(150):
         r.feed(stream.read())
     r.press("SPACE", clock())
+    assert r.ctrl.stop_requested and r.ctrl.state == "recording"
+    r.press("Y", clock())
     assert r.ctrl.state == "confirm"
     assert (r.ctrl.choice_task, r.ctrl.choice_leg) == (2, "R")  # preset wins over the stub guess
     r.press("1", clock())
@@ -143,6 +145,7 @@ def test_both_modes_write_the_same_fields(tmp_path):
         feed_all(r, stream)
         if mode == "manual":
             r.press("SPACE", clock())
+            r.press("Y", clock())
         r.press("1", clock())
         r.press("ENTER", clock())
         out[mode] = (load_record(r.saved[0]), rows(tmp_path / mode))
@@ -168,12 +171,14 @@ def test_backspace_cancels_and_double_enter_saves_once(tmp_path):
     for _ in range(40):
         r.feed(stream.read())
     r.press("SPACE", clock())
+    r.press("Y", clock())
     r.press("BACKSPACE", clock())  # cancel at the confirm step
     assert r.ctrl.state == "idle" and r.pending is None
     r.press("SPACE", clock())
     for _ in range(40):
         r.feed(stream.read())
     r.press("SPACE", clock())
+    r.press("Y", clock())
     t = clock()
     r.press("ENTER", t)
     r.press("ENTER", t + 0.05)  # bounce
@@ -218,6 +223,7 @@ def test_age_outside_range_is_flagged(tmp_path):
     r.press("SPACE", clock())
     feed_all(r, stream)
     r.press("SPACE", clock())
+    r.press("Y", clock())
     r.press("ENTER", clock())
     assert rows(tmp_path)[0]["age_in_range"] == "0"
 
@@ -233,6 +239,7 @@ def test_screen_never_shows_a_score_or_timeline(tmp_path):
         feed_all(r, stream)
         r.press("SPACE", clock())
         texts += status_lines(r.ctrl) + big_lines(r.ctrl)
+        r.press("Y", clock())
         r.press(str(task), clock())
         r.press("ENTER", clock())
         texts += status_lines(r.ctrl) + big_lines(r.ctrl)
@@ -268,6 +275,7 @@ def test_five_fake_tries_give_five_json_and_five_rows(tmp_path):
         r.press("SPACE", clock())
         feed_all(r, stream)
         r.press("SPACE", clock())
+        r.press("Y", clock())
         r.press(str(k % 3 + 1), clock())
         r.press("LR"[k % 2], clock())
         r.press("ENTER", clock())
@@ -293,6 +301,7 @@ def test_killed_mid_session_keeps_earlier_tries(tmp_path):
             if i == 2:
                 os._exit(1)  # killed while the third try is being recorded
             now += 10; r.press("SPACE", now)
+            now += 10; r.press("Y", now)
             now += 10; r.press("ENTER", now)
         """
     )

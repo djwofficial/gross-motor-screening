@@ -53,6 +53,7 @@ def one_try(r, clock, keep=True):
     for item in items_with_frames():
         r.feed(item)
     r.press("SPACE", clock())
+    r.press("Y", clock())
     r.press("ENTER" if keep else "BACKSPACE", clock())
 
 
@@ -116,6 +117,7 @@ def test_wrong_frame_size_stops_video_but_not_the_try(tmp_path):
     for t, kp, sc, _frame in items_with_frames():
         r.feed((t, kp, sc, np.zeros((10, 10, 3), np.uint8)))
     r.press("SPACE", clock())
+    r.press("Y", clock())
     r.press("ENTER", clock())
     assert videos(tmp_path) == [] and len(r.saved) == 1
     assert "Video not recorded" in r.ctrl.message
@@ -133,6 +135,9 @@ def test_closing_the_window_mid_try_discards_the_clip(tmp_path):
 def test_camera_error_shows_a_plain_message_and_keeps_saved_tries(tmp_path, monkeypatch):
     """PoseStream.read() raises OSError when the camera stops (e.g. no frame for 5 s)."""
     import app.ui as ui
+    from app import screen
+
+    monkeypatch.setattr(screen, "SPLASH_S", 0)  # exercise the camera error after setup
 
     class DyingStream:
         def __init__(self):
@@ -156,7 +161,7 @@ def test_camera_error_shows_a_plain_message_and_keeps_saved_tries(tmp_path, monk
         + [13]  # readiness
         + [32]
         + [-1] * 150
-        + [32, 13]  # one manual try, saved
+        + [32, ord("y"), 13]  # confirm Stop, then save one manual try
         + [-1] * 80  # the camera dies around here
         + [ord("q")]
     )

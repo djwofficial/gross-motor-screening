@@ -13,7 +13,6 @@
   header { display:flex; flex-wrap:wrap; gap:12px; align-items:center;
            padding:14px 20px; border-bottom:1px solid var(--line); }
   h1 { font-size:15px; margin:0; font-weight:600; }
-  .note { color:var(--dim); font-size:12px; }
   .live { margin-left:auto; display:flex; align-items:center; gap:6px; color:var(--dim); font-size:12px; }
   .dot { width:8px; height:8px; border-radius:50%; background:var(--good); }
   .dot.off { background:var(--bad); }
@@ -56,7 +55,6 @@
 <header>
   <h1>Gross motor screening: saved tries</h1>
   <select id="run" aria-label="Session"></select>
-  <span class="note">Screening aid, reference only, not a diagnosis.</span>
   <span class="live"><span class="dot" id="dot"></span><span id="status">connecting</span></span>
 </header>
 <main>

@@ -53,7 +53,7 @@ def _drive(args) -> dict:
     plan.append((t_space + args.seconds + 1.0, "ENTER"))
     end_at = t_space + args.seconds + 2.0
 
-    name = "Gross motor screening (screening aid, not a diagnosis)"
+    name = "Gross motor screening"
     cv2.namedWindow(name, cv2.WINDOW_NORMAL)
     t0 = None  # starts at the first frame, after the models have loaded
     loops = 0

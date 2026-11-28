@@ -205,8 +205,9 @@ def test_gesture_mode_needs_show_score():
 # ------------------------------------------------------------------ app.demo
 
 
-def test_palm_countdown_three_tasks_x_saves_three_tries(tmp_path, guess):
+def test_palm_countdown_three_tasks_x_saves_three_tries(tmp_path, guess, monkeypatch):
     r = DemoRunner(tmp_path, mode="gesture")
+    monkeypatch.setattr(screen, "_clock", lambda: r.now)
     to_idle(r)
     sc = Script().hold(_stand(), 1.5).hold(raised(_stand()), 1.0, "palm").hold(_stand(), 3.5)
     three_tasks(sc)
@@ -224,7 +225,9 @@ def test_palm_countdown_three_tasks_x_saves_three_tries(tmp_path, guess):
         if card is not None and (not cards or cards[-1] != (card["task"], card["recorded"])):
             cards.append((card["task"], card["recorded"]))
         if card is not None and abs(r.now - card["since"] - 0.5) < 0.02:  # faded in by now
-            assert f"TASK {card['task']}" in texts(r)
+            shown = texts(r)
+            active = screen._anim(r).active_result
+            assert active is not None and f"TASK {active['task']}" in shown
 
     assert states[:4] == ["idle", "countdown", "recording", "idle"]
     assert countdown_text is not None and "3" in countdown_text and "Get ready" in countdown_text
@@ -233,14 +236,20 @@ def test_palm_countdown_three_tasks_x_saves_three_tries(tmp_path, guess):
     assert len(r.saved) == 3
     docs = [json.loads(p.read_text(encoding="utf-8")) for p in r.saved]
     assert [d["meta"]["task"] for d in docs] == [1, 2, 3]
+    assert [r2["clues"] for r2 in r.presentation_results] == [d["clues"] for d in docs]
+    assert all("bout" not in r2 for r2 in r.presentation_results)
     assert all(d["meta"]["mode"] == "gesture" for d in docs)
     assert all(d["meta"]["t0_stream_s"] >= start - 0.6 for d in docs)
     assert docs[-1]["meta"]["t0_stream_s"] < sc.marks["x"]
     rows = list(csv.DictReader((tmp_path / "log.csv").open(encoding="utf-8")))
     assert len(rows) == 3
     assert [row["task"] for row in r.summary["rows"]] == [1, 2, 3]
+    r.now += 3 * screen.BOX_SHOW_S
+    texts(r)  # finish queued cards; the summary starts now
+    r.now += 0.3
     shown = texts(r)
-    assert "Recording saved" in shown and "3 tries" in shown
+    assert "Recording saved" in shown and "TASK RESULTS" in shown
+    assert "3 tries" not in shown
 
 
 def test_without_palm_attempts_are_shown_but_not_saved(tmp_path, guess):
@@ -273,16 +282,19 @@ def test_backspace_cancels_the_countdown(tmp_path, guess):
     assert r.ctrl.state == "idle" and r.buf is None
 
 
-def test_space_records_at_once_and_an_empty_recording_saves_nothing(tmp_path, guess):
+def test_space_records_at_once_and_an_empty_recording_saves_nothing(tmp_path, guess, monkeypatch):
     r = DemoRunner(tmp_path, mode="gesture")
+    monkeypatch.setattr(screen, "_clock", lambda: r.now)
     clock = to_idle(r)
     r.press("SPACE", clock())
     assert r.ctrl.state == "recording"
     for item in Script().hold(_stand(), 2.0).items():
         r.feed(item)
     r.press("SPACE", clock())
+    r.press("Y", clock())
     assert r.ctrl.state == "idle" and not r.saved
     assert "No task found" in r.ctrl.message
+    texts(r)  # start the summary's presentation clock
     for item in Script().hold(_stand(), 0.5).items():  # the summary fades in
         r.feed((item[0] + 2.0, *item[1:]))
     assert "No task found in this recording" in texts(r)

@@ -18,12 +18,11 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from datetime import date
 from pathlib import Path
 
 import numpy as np
 
-from app.session import Session
+from app.session import DEFAULT_OUT_DIR, Session
 from common.format import Try
 from features.clues import explain, timeline_and_compute
 from live.convert import halpe_to_body25
@@ -222,9 +221,7 @@ def run_live(args) -> list[Path]:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(
-        description="Gross motor screening app (screening aid, not a diagnosis)"
-    )
+    ap = argparse.ArgumentParser(description="Gross motor screening app")
     ap.add_argument("--fake", action="store_true", help="use a fake try instead of the webcam")
     ap.add_argument(
         "--camera",
@@ -257,7 +254,7 @@ def main(argv=None) -> int:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--child", default="K00", help="child code (--fake mode)")
     ap.add_argument("--age", type=int, default=48, help="age in months (--fake mode)")
-    ap.add_argument("--out", type=Path, default=Path("runs") / date.today().isoformat())
+    ap.add_argument("--out", type=Path, default=DEFAULT_OUT_DIR)
     args = ap.parse_args(argv)
     args.mode = args.mode or ("gesture" if args.show_score and not args.fake else "auto")
     if args.mode == "gesture" and (args.fake or not args.show_score):

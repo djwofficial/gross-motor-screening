@@ -19,10 +19,11 @@ shows the task, its score and its time ("Task 1 · 2 Perfect · 3.2 s on one leg
 not a task (walking back) are not shown. Crossed arms (an X), held, stop the recording: every
 attempt is saved as its own try (same JSON and log.csv as before) and a summary lists them. Without
 the palm nothing is recorded, but the attempts are still detected and shown ("not recorded").
-Space starts and stops at once, Backspace cancels, P pauses the gesture start.
+Space starts at once and asks before stopping (Y confirms, N/Esc keeps recording).
+Backspace cancels, P pauses the gesture start.
 
 Flow, manual mode: setup (child, age, consent) -> readiness Enter -> press 1/2/3 (task) and L/R
-(leg) -> Space starts -> points + live score -> Space stops -> Enter saves -> summary on screen.
+(leg) -> Space starts -> points + live score -> Space, Y stops -> Enter saves -> summary on screen.
 
 Flow, auto mode (--mode auto, the old default): setup -> readiness Enter -> the child starts and ends the try
 (Segmenter) -> "Detecting: <task> · NN%" and the live score while it runs -> when it ends, a
@@ -40,11 +41,11 @@ import argparse
 import json
 import sys
 from collections import deque
-from datetime import date
 from pathlib import Path
 
 import numpy as np
 
+from app.session import DEFAULT_OUT_DIR
 from app.ui import Runner
 
 LIVE_EVERY_S = 0.5  # re-score the try so far this often
@@ -96,6 +97,12 @@ class DemoRunner(Runner):
         self.summary: dict | None = None  # {"rows", "until"} after a recording
         self._hand_note = False
         self._cut_s: float | None = None  # stream time the X began (cut off the recording)
+        self.presentation_id = 0
+        self.presentation_results: list[dict] = []
+
+    def _reset_presentation(self) -> None:
+        self.presentation_id += 1
+        self.presentation_results.clear()
 
     # ------------------------------------------------------------ gesture flow
     def countdown_left(self) -> float | None:
@@ -179,6 +186,7 @@ class DemoRunner(Runner):
             "confidence": float(conf),
             "check": conf < CHECK_BY_TEACHER_BELOW,
             "reasons": reasons,
+            "clues": clues,
             "duration_s": bout.duration_s,
             "headline": headline,
             "bout": bout,
@@ -193,6 +201,12 @@ class DemoRunner(Runner):
             self.rec_bouts.append(r)
         else:
             self.preview_bouts.append(r)
+        self.presentation_results.append(
+            {
+                **{key: value for key, value in r.items() if key != "bout"},
+                "presentation_key": len(self.presentation_results),
+            }
+        )
         self.intermezzo = {**r, "since": self.now, "until": self.now + INTERMEZZO_S}
         self.summary = None
         self.live = self.detect = None
@@ -210,8 +224,9 @@ class DemoRunner(Runner):
         self._last_live = now
         from app.main import score_try
         from common.format import Try
+        from common.geometry import normalize
         from model.predict import predict_proba
-        from model.task_classifier import predict_task
+        from model.task_classifier import predict_task, support_leg_from_norm
 
         c = self.ctrl
         t = np.array([f[0] for f in frames], dtype=np.float64)
@@ -220,26 +235,31 @@ class DemoRunner(Runner):
         try:
             if c.preset_task is not None:
                 task, self.detect = c.preset_task, None
+                leg = c.preset_leg or support_leg_from_norm(normalize(tr.points))
             else:
                 g_task, g_leg, g_conf = predict_task(tr.points, tr.t)
                 self.detect = {"task": g_task, "leg": g_leg, "confidence": float(g_conf)}
                 task = g_task
+                leg = c.preset_leg or g_leg
             clues, score, conf, reasons = score_try(tr, task)
             self.live = {
                 "score": score,
                 "confidence": conf,
                 "reasons": reasons,
                 "task": task,
+                "leg": leg,
                 "proba": predict_proba(task, clues),  # the evaluation bar (app.screen)
             }
         except ValueError as e:  # e.g. no torso found yet
             self.live = {"error": f"no live score yet: {e}"}
 
     def _do_countdown(self):
+        self._reset_presentation()
         self.countdown_until = self.now + COUNTDOWN_S
         self.summary = self.intermezzo = None
 
     def _do_cancel_countdown(self):
+        self._reset_presentation()
         self.countdown_until = None
 
     def _finish_recording(self) -> None:
@@ -248,17 +268,16 @@ class DemoRunner(Runner):
 
         c = self.ctrl
         cut, self._cut_s = self._cut_s, None
+        c.stop_requested = False
         self.buf = None
         for bout in self.splitter.flush(until_t=cut):
-            r = self._judge(bout)
-            if r is not None:
-                r["recorded"] = True
-                self.rec_bouts.append(r)
+            self._attempt_done(bout, recorded=True)
         results, self.rec_bouts = self.rec_bouts, []
         c.state = "idle"
         self.live = self.detect = self.intermezzo = None
         if not results or self.session is None:
             self._close_video(keep=False)
+            self._trim_frame_log()
             c.message = "No task found in this recording (nothing saved)."
             self.summary = {"rows": [], "since": self.now, "until": self.now + SUMMARY_S}
             return
@@ -285,6 +304,8 @@ class DemoRunner(Runner):
             path = self._write_try(p, task, leg, corrected, video_path)
             if path is None:
                 continue
+            r["saved_path"] = str(path)
+            self.presentation_results[k]["saved_path"] = str(path)
             try:
                 d = json.loads(Path(path).read_text(encoding="utf-8"))
             except (OSError, ValueError):
@@ -299,11 +320,12 @@ class DemoRunner(Runner):
                 }
             )
         self.summary = {"rows": rows, "since": self.now, "until": self.now + SUMMARY_S}
-        c.message = f"Saved {len(rows)} {'try' if len(rows) == 1 else 'tries'} from this recording."
+        c.message = "Recording saved." if rows else "No task could be saved from this recording."
         if video_path is not None:
             c.message += " Video saved."
         elif self.video_error:
             c.message += f" {self.video_error} (points are saved)."
+        self._trim_frame_log()
         self.seg.reset()
 
     def feed(self, item) -> None:
@@ -343,8 +365,9 @@ class DemoRunner(Runner):
         self._last_live = now
         from app.main import score_try
         from common.format import Try
+        from common.geometry import normalize
         from model.predict import predict_proba
-        from model.task_classifier import predict_task
+        from model.task_classifier import predict_task, support_leg_from_norm
 
         t = np.array([f[0] for f in frames_src], dtype=np.float64)
         pts = np.stack([f[1] for f in frames_src]).astype(np.float32)
@@ -353,6 +376,7 @@ class DemoRunner(Runner):
         try:
             if c.preset_task is not None:
                 task = c.preset_task
+                leg = c.preset_leg or support_leg_from_norm(normalize(tr.points))
                 if detecting:
                     self.detect = None
             else:
@@ -360,6 +384,7 @@ class DemoRunner(Runner):
                 if detecting:
                     self.detect = {"task": g_task, "leg": g_leg, "confidence": float(g_conf)}
                 task = g_task
+                leg = c.preset_leg or g_leg
             clues, score, conf, reasons = score_try(tr, task)
             if not recording and task == 3 and clues.get("air_s", 0.0) <= 0.0:
                 self.live = {
@@ -376,21 +401,23 @@ class DemoRunner(Runner):
                     "confidence": conf,
                     "reasons": reasons,
                     "task": task,
+                    "leg": leg,
                     "proba": predict_proba(task, clues),
                 }
         except ValueError as e:  # e.g. no torso found yet
             self.live = {"error": f"no live score yet: {e}"}
 
     def press(self, k: str | None, now: float | None = None) -> None:
-        prev_task = self.ctrl.preset_task
+        previous = self.ctrl.preset_task, self.ctrl.preset_leg
         super().press(k, now)
-        if self.ctrl.preset_task != prev_task:
+        if (self.ctrl.preset_task, self.ctrl.preset_leg) != previous:
             self._last_live = -1e9
             if self.ctrl.preset_task is not None:
                 self.detect = None
 
     def _do_child(self, code, age, consent):
         super()._do_child(code, age, consent)
+        self._reset_presentation()
         self.preview.clear()
         self.live, self.result, self._last_live = None, None, -1e9
         self.detect = None
@@ -408,6 +435,7 @@ class DemoRunner(Runner):
 
     def _do_start(self, how):
         super()._do_start(how)
+        self._reset_presentation()
         self.live, self.result, self._last_live = None, None, -1e9
         self.detect = None
         if self.gesture_flow:
@@ -418,6 +446,7 @@ class DemoRunner(Runner):
 
     def _do_cancel(self):
         super()._do_cancel()
+        self._reset_presentation()
         if self.gesture_flow:
             self.rec_bouts, self.intermezzo = [], None
             self.live = self.detect = None
@@ -460,6 +489,7 @@ class DemoRunner(Runner):
             except (OSError, ValueError):
                 return
             self.result = {
+                "saved_path": str(self.saved[-1]),
                 "try": int(d.get("try") or len(self.saved)),
                 "task": task,
                 "leg": leg,
@@ -467,7 +497,10 @@ class DemoRunner(Runner):
                 "confidence": float(d.get("confidence") or 0.0),
                 "check": bool(d.get("check_by_teacher")),
                 "reasons": d.get("reasons", ""),
+                "clues": d.get("clues", {}),
+                "duration_s": float(d["t"][-1] - d["t"][0]),
             }
+            self.presentation_results.append(self.result)
 
 
 def draw_demo(runner: DemoRunner, view: str = "camera"):
@@ -498,15 +531,14 @@ def run_demo(
 
         hand = HandChecker(device=device)
     runner = DemoRunner(out_dir, mode=mode, frame_size=frame_size, source=source, hand=hand)
+    runner.bundle_videos = True
     return run_window(runner, stream, lambda r: draw_demo(r, view), paced=source == "fake")
 
 
 def main(argv=None) -> int:
     default_device = "cpu" if sys.platform == "darwin" else "cuda"
     default_pose_mode = "lightweight" if sys.platform == "darwin" else "balanced"
-    ap = argparse.ArgumentParser(
-        description="Window with live score and summary (screening aid, not a diagnosis)"
-    )
+    ap = argparse.ArgumentParser(description="Window with live score and summary")
     src = ap.add_mutually_exclusive_group(required=False)
     src.add_argument("--fake", action="store_true")
     src.add_argument("--video", type=Path)
@@ -519,7 +551,7 @@ def main(argv=None) -> int:
         choices=["balanced", "lightweight", "performance"],
         default=default_pose_mode,
     )
-    ap.add_argument("--out", type=Path, default=Path("runs") / f"demo_{date.today().isoformat()}")
+    ap.add_argument("--out", type=Path, default=DEFAULT_OUT_DIR)
     args = ap.parse_args(argv)
     if not args.fake and args.video is None and args.camera is None:
         from app.main import pick_camera

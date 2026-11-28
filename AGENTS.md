@@ -17,25 +17,6 @@ Training data: Korean multiview child motor development dataset, **group B only*
 
 Background (research question, data, how we judge success, timeline): `docs/project.md`.
 
-## Start of every session: who am I working with?
-When the user says who they are ("I'm Freya", "aku Marty"):
-1. Read `docs/people/<name>.md` (daryn, marty, revallo, louise, freya, theresia). It holds their
-   part, their files, what they need from others, and their tasks with due dates and issue numbers.
-2. Find their open tasks: `gh issue list --repo djwofficial/gross-motor-screening --label
-   owner:<name> --state open --limit 50 --json number,title,milestone,body`. Their next task is the
-   open issue with the earliest Due (in its body). Without `gh`, ask them to open the board
-   (https://github.com/users/djwofficial/projects/3) and paste the issue. Check today's date and `git log --oneline -15` /
-   `git branch -a`. Say which task it is, its due date, and whether it is late or early (starting
-   early is fine).
-3. If `docs/task_cards/<name>_<date>_*.md` exists for it, follow that card. If not, draft one from
-   the row with `docs/task_card_template.md` and show it before writing code.
-4. Stay inside their files. You may commit and push directly to `main` (run
-   `git pull --rebase origin main` first) or work on a branch `<name>/<short-task>` and open a PR.
-   When the task's "Done when" check passes, record the evidence in the task card and push to `main`
-   (or open a PR) with `Closes #<issue>` in the commit message. Pushing to `main` closes the issue
-   and moves the card to Done.
-If the user doesn't say who they are, ask before changing any file.
-
 ## Hard rules
 1. **Units: seconds and torso lengths, never raw pixels.** Use `common.geometry.normalize`
    (origin = neck in the first frame, scale = torso length, **y points up**). Dataset points are

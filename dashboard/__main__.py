@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from app.session import DEFAULT_OUT_DIR
 from common.body25 import BONES, LABELS, TASKS
 
 PAGE = Path(__file__).with_name("page.html")
@@ -106,7 +107,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Local dashboard for saved tries (read-only).")
-    ap.add_argument("--runs", type=Path, default=Path("runs"), help="folder with session folders")
+    ap.add_argument(
+        "--runs", type=Path, default=DEFAULT_OUT_DIR, help="folder with session folders"
+    )
     ap.add_argument("--port", type=int, default=8765)
     args = ap.parse_args()
     Handler.root = args.runs

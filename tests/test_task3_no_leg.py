@@ -38,6 +38,7 @@ def test_confirm_task3_shows_no_leg_and_ignores_lr():
     c, press = _idle_controller()
     press("SPACE")
     press("SPACE")
+    press("Y")
     c.set_guess(3, "L", 0.9)
     press("R")
     assert c.choice_leg == "L"  # unchanged: L/R does nothing for task 3

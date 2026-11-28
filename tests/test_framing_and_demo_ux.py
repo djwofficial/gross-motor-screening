@@ -123,6 +123,7 @@ def test_demo_runner_task3_idle_hint_preview_window_and_result_persistence(tmp_p
         runner.feed(item)
     s_try.close()
     runner.press("SPACE", clk())
+    runner.press("Y", clk())
     runner.press("ENTER", clk())
     assert runner.result is not None
     assert "LAST SAVED TRY" in " ".join(screen.render(runner, view="camera", show_score=True).texts)
@@ -162,7 +163,7 @@ def test_eval_bar_shows_live_probabilities_and_stays_off_in_testing_mode(tmp_pat
 def test_setup_back_navigation_and_readiness_single_focus(tmp_path):
     runner = DemoRunner(tmp_path, mode="manual", frame_size=(1280, 720), source="fake")
     setup_texts = " ".join(screen.render(runner, view="camera", show_score=True).texts)
-    assert "1 points only · 2 stick figure · 3 + video" in setup_texts
+    assert all(label in setup_texts for label in ("Points only", "Stick figure", "+ Video"))
 
     for k in ["K", "0", "4", "ENTER"]:
         runner.press(k)

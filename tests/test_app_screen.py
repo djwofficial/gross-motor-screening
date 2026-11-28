@@ -44,9 +44,9 @@ def test_buttons_follow_the_state_and_drive_the_same_keys(tmp_path):
     for k in ["K", "0", "1", "ENTER", "4", "5", "ENTER", "3"]:
         r.press(k)
     click(r, "ENTER", clock)
-    assert r.ctrl.state == "readiness" and keys(r) == {"N", "Q", "ENTER"}
+    assert r.ctrl.state == "readiness" and keys(r) == {"B", "N", "Q", "ENTER"}
     click(r, "ENTER", clock)
-    assert keys(r) == {"1", "2", "3", "L", "R", "V", "N", "Q", "SPACE"}
+    assert keys(r) == {"1", "2", "3", "L", "R", "V", "H", "B", "N", "Q", "SPACE"}
     click(r, "2", clock)
     assert r.ctrl.preset_task == 2
     assert next(b for b in screen.buttons(r) if b.key == "2").selected
@@ -56,6 +56,8 @@ def test_buttons_follow_the_state_and_drive_the_same_keys(tmp_path):
     while (item := stream.read()) is not None:
         r.feed(item)
     click(r, "SPACE", clock)
+    assert r.ctrl.state == "recording" and keys(r) == {"Y", "N"}
+    click(r, "Y", clock)
     assert r.ctrl.state == "confirm" and {"ENTER", "BACKSPACE", "1", "L"} <= keys(r)
     click(r, "ENTER", clock)
     assert len(r.saved) == 1
@@ -104,6 +106,8 @@ def test_every_state_and_view_renders(tmp_path):
         r.feed(item)
     r.press("SPACE", clock())
     check()
+    r.press("Y", clock())
+    check()
     r.press("ENTER", clock())
     check()
     assert seen == {"setup", "idle", "recording", "confirm"}
@@ -123,6 +127,7 @@ def test_testing_mode_draws_no_score_but_show_score_does(tmp_path):
         while (item := s.read()) is not None:
             r.feed(item)
         r.press("SPACE", clock())
+        r.press("Y", clock())
         r.press(str(task), clock())
         r.press("ENTER", clock())
         drawn += screen.render(r, "camera", show_score=False).texts
@@ -156,9 +161,53 @@ def test_window_is_drawn_at_the_screen_shape():
         assert ox >= 0 and oy >= 0
         r = Runner("unused", mode="manual")
         r.ctrl.state = "idle"
+        r.ctrl.consent = 3
         r.last_frame = np.full((720, 1280, 3), 90, np.uint8)
         img = screen.render(r, "camera").img
         assert img.shape == (982, 1512, 3)
         assert img[491, 2].mean() > 40  # the camera picture reaches the edge (no side bar)
     finally:
         screen.set_size(*old)
+
+
+def test_hide_ui_button_and_h_key_hide_hud_but_keep_skeleton(tmp_path, monkeypatch):
+    clock = Clock()
+    r = DemoRunner(tmp_path, mode="manual")
+    for k in ["H", "0", "1", "ENTER", "4", "5", "ENTER", "2", "ENTER"]:
+        r.press(k)
+    assert r.ctrl.child == "H01" and r.ctrl.hide_ui is False
+    r.press("ENTER", clock())
+    assert r.ctrl.state == "idle"
+
+    s = FakePoseStream(task=1)
+    for _ in range(5):
+        r.feed(s.read())
+    r.last_frame = np.full((720, 1280, 3), 90, np.uint8)
+
+    skeleton_calls = []
+    orig_draw_skeleton = screen.draw_skeleton
+
+    def spy_draw_skeleton(*args, **kwargs):
+        skeleton_calls.append(1)
+        return orig_draw_skeleton(*args, **kwargs)
+
+    monkeypatch.setattr(screen, "draw_skeleton", spy_draw_skeleton)
+
+    click(r, "H", clock)
+    assert r.ctrl.hide_ui is True
+    btns = screen.buttons(r)
+    assert [b.key for b in btns] == ["H"] and btns[0].label == "Show UI"
+    cv = screen.render(r, "camera", show_score=True)
+    assert cv.texts == ["H", "Show UI"]
+    assert len(skeleton_calls) == 1
+
+    r.press("SPACE", clock())
+    assert r.ctrl.state == "recording" and r.ctrl.hide_ui is True
+    cv_rec = screen.render(r, "camera", show_score=True)
+    assert cv_rec.texts == ["H", "Show UI"]
+    assert len(skeleton_calls) == 2
+
+    click(r, "H", clock)
+    assert r.ctrl.hide_ui is False
+    shown = screen.render(r, "camera", show_score=True).texts
+    assert "GROSS MOTOR SCREENING" in shown and "Hide UI" in shown

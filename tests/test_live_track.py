@@ -106,6 +106,7 @@ def test_window_saves_the_child_not_the_other_person(tmp_path):
     for it in items[20:]:
         r.feed(it)
     r.press("SPACE", 120.0)
+    r.press("Y", 125.0)
     r.press("ENTER", 130.0)
     rec = json.loads(r.saved[0].read_text(encoding="utf-8"))
     p25 = np.array(rec["points25"])

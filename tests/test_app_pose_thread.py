@@ -93,6 +93,10 @@ def test_slow_drawing_no_longer_slows_pose(tmp_path, monkeypatch):
     With the pose thread the saved try must keep well above that.
     """
 
+    from app import screen
+
+    monkeypatch.setattr(screen, "SPLASH_S", 0)  # this test measures pose/drawing concurrency
+
     class PoseLike:
         def __init__(self):
             from live.pose import FakePoseStream
@@ -121,8 +125,11 @@ def test_slow_drawing_no_longer_slows_pose(tmp_path, monkeypatch):
             return 32  # stop after about 2 s
         if k is None and len(t_space) == 2:
             t_space.append(0)
-            return 13  # save
+            return ord("y")  # confirm Stop
         if k is None and len(t_space) == 3:
+            t_space.append(0)
+            return 13  # save
+        if k is None and len(t_space) == 4:
             return ord("q")
         return -1 if k is None else k
 

@@ -70,12 +70,18 @@ PLATE_BRACKET = 0.2  # corner bracket arm, as a fraction of the plate side (floo
 PLATE_GRID = 4  # grid cells per side on the plate
 READY_MIN_SCORE = 0.3  # an ankle with a lower score is not counted (as live.start_area.MIN_SCORE)
 
-# Animation lengths in seconds.
+# Animation lengths in seconds (presentation choices, not movement thresholds).
 TASK_SWAP_S = 0.4  # task panel: glitch out the old task, flicker in the new one
 GO_S = 0.5  # "GO" after the countdown
 BOX_IN_S = 0.6  # result box opens
 BOX_OUT_S = 0.5  # result box closes and flies into the sidebar
-BOX_SHOW_S = 2.5  # result box on screen in manual/auto mode and testing mode
+VERDICT_S = 1.0
+STATS_FADE_S = 0.2
+STATS_HOLD_S = 1.7
+STATS_COUNT_S = 0.45
+STATS_START_S = BOX_IN_S + VERDICT_S
+BOX_SHOW_S = STATS_START_S + STATS_FADE_S + STATS_HOLD_S + BOX_OUT_S
+SPLASH_S = 2.0
 ROW_FLASH_S = 0.6  # a sidebar row flashes when its result lands
 BAR_TAU_S = 0.25  # evaluation bar easing time constant
 SCANLINE_GAIN = 0.86  # every 3rd row of the picture this bright: faint scan lines
@@ -89,8 +95,11 @@ def set_size(w: int, h: int) -> None:
     W, H = int(w), int(h)
     VW, VH = W, H
     BAR_Y = H - BAR_H - 6
+    _CANVAS_POOL.clear()
     _backdrop.cache_clear()
     _vignette.cache_clear()
+    _fade_ramp.cache_clear()
+    _fade_x_mask.cache_clear()
 
 
 def screen_size() -> tuple[int, int] | None:
@@ -286,19 +295,19 @@ def measure(s: str, size: int = 16, weight: str = "regular") -> float:
     return float(_font(size, weight).getlength(s))
 
 
-@lru_cache(maxsize=2048)
+@lru_cache(maxsize=256)
 def _ink(s: str, size: int, weight: str) -> np.ndarray:
-    """Alpha (h, w, 1) of one line of text, drawn 2 px in from the left of the line box."""
+    """Alpha uint8 (h, w, 1) of one line of text, drawn 2 px in from the left of the line box."""
     from PIL import Image, ImageDraw
 
     f = _font(size, weight)
     asc, desc = f.getmetrics()
     im = Image.new("L", (max(1, math.ceil(measure(s, size, weight)) + 4), asc + desc), 0)
     ImageDraw.Draw(im).text((2, 0), s, font=f, fill=255)
-    return np.asarray(im, dtype=np.float32)[..., None] / 255.0
+    return np.asarray(im, dtype=np.uint8)[..., None]
 
 
-@lru_cache(maxsize=512)
+@lru_cache(maxsize=128)
 def _halo(s: str, size: int, weight: str, spread: float = 2.2) -> tuple[np.ndarray, int]:
     """A soft halo that follows the letters (blurred ink), and its padding in pixels."""
     import cv2
@@ -307,7 +316,7 @@ def _halo(s: str, size: int, weight: str, spread: float = 2.2) -> tuple[np.ndarr
     pad = max(3, size // 6)
     big = np.pad(ink, pad)
     halo = cv2.GaussianBlur(big, (0, 0), sigmaX=pad / spread)
-    return np.clip(halo * 2.2, 0, 1)[..., None], pad
+    return cv2.convertScaleAbs(halo, alpha=2.2)[..., None], pad
 
 
 def wrap(s: str, size: int, weight: str, max_w: float, max_lines: int | None = None) -> list[str]:
@@ -334,9 +343,9 @@ def wrap(s: str, size: int, weight: str, max_w: float, max_lines: int | None = N
 # ---------------------------------------------------------------------- masks and backdrops
 
 
-@lru_cache(maxsize=512)
+@lru_cache(maxsize=256)
 def _rr_mask(w: int, h: int, r: int) -> np.ndarray:
-    """Anti-aliased rounded-rectangle alpha (h, w, 1), drawn 4x larger and scaled down."""
+    """Anti-aliased rounded-rectangle alpha uint8 (h, w, 1), drawn 4x larger and scaled down."""
     import cv2
 
     k = 4
@@ -351,7 +360,7 @@ def _rr_mask(w: int, h: int, r: int) -> np.ndarray:
             cv2.circle(big, (cx, cy), rk, 255, -1, cv2.LINE_AA)
         cv2.circle(big, (w * k - 1 - rk, h * k - 1 - rk), rk, 255, -1, cv2.LINE_AA)
     small = cv2.resize(big, (w, h), interpolation=cv2.INTER_AREA)
-    return small.astype(np.float32)[..., None] / 255.0
+    return small[..., None]
 
 
 @lru_cache(maxsize=64)
@@ -370,9 +379,9 @@ def _chamfer_points(w: float, h: float, cut: float) -> np.ndarray:
     )
 
 
-@lru_cache(maxsize=256)
+@lru_cache(maxsize=128)
 def _chamfer_mask(w: int, h: int, cut: int) -> np.ndarray:
-    """Anti-aliased alpha (h, w, 1) of a chamfered box (fill)."""
+    """Anti-aliased alpha uint8 (h, w, 1) of a chamfered box (fill)."""
     import cv2
 
     k = 4
@@ -380,12 +389,12 @@ def _chamfer_mask(w: int, h: int, cut: int) -> np.ndarray:
     pts = np.round(_chamfer_points(w * k - 1, h * k - 1, cut * k)).astype(np.int32)
     cv2.fillPoly(big, [pts], 255, cv2.LINE_AA)
     small = cv2.resize(big, (w, h), interpolation=cv2.INTER_AREA)
-    return small.astype(np.float32)[..., None] / 255.0
+    return small[..., None]
 
 
-@lru_cache(maxsize=256)
+@lru_cache(maxsize=128)
 def _chamfer_line(w: int, h: int, cut: int, bw: int = 1) -> np.ndarray:
-    """Anti-aliased alpha (h, w, 1) of the chamfered outline only."""
+    """Anti-aliased alpha uint8 (h, w, 1) of the chamfered outline only."""
     import cv2
 
     k = 4
@@ -394,17 +403,39 @@ def _chamfer_line(w: int, h: int, cut: int, bw: int = 1) -> np.ndarray:
     pts = _chamfer_points(w * k - 1 - 2 * inset, h * k - 1 - 2 * inset, cut * k) + inset
     cv2.polylines(big, [np.round(pts).astype(np.int32)], True, 255, bw * k, cv2.LINE_AA)
     small = cv2.resize(big, (w, h), interpolation=cv2.INTER_AREA)
-    return small.astype(np.float32)[..., None] / 255.0
+    return small[..., None]
 
 
-@lru_cache(maxsize=128)
+@lru_cache(maxsize=64)
 def _chamfer_glow(w: int, h: int, cut: int, spread: int = 8) -> tuple[np.ndarray, int]:
     """Soft neon glow (blurred outline) around a chamfered box, and its padding."""
     import cv2
 
     line = np.pad(_chamfer_line(w, h, cut, 2)[..., 0], spread * 2)
     glow = cv2.GaussianBlur(line, (0, 0), sigmaX=spread / 2)
-    return np.clip(glow * 2.0, 0, 1)[..., None], spread * 2
+    return cv2.convertScaleAbs(glow, alpha=2.0)[..., None], spread * 2
+
+
+@lru_cache(maxsize=16)
+def _fade_ramp(h: int, a_top: float, a_bottom: float) -> np.ndarray:
+    t = np.linspace(0, 1, h, dtype=np.float32)
+    t = t * t * (3 - 2 * t)
+    return (a_top + (a_bottom - a_top) * t)[:, None, None]
+
+
+@lru_cache(maxsize=16)
+def _fade_x_mask(w: int, h: int, a_left: float, a_right: float, v_feather: int) -> np.ndarray:
+    tx = np.linspace(0, 1, w, dtype=np.float32)
+    tx = tx * tx * (3 - 2 * tx)
+    ax = (a_left + (a_right - a_left) * tx)[None, :]
+    ay = np.ones((h, 1), dtype=np.float32)
+    vf = min(v_feather, h // 2)
+    if vf > 1:
+        ramp = np.linspace(0, 1, vf, dtype=np.float32)
+        ramp = ramp * ramp * (3 - 2 * ramp)
+        ay[:vf, 0] = ramp
+        ay[-vf:, 0] = ramp[::-1]
+    return np.round((ay * ax)[..., None] * 255.0).astype(np.uint8)
 
 
 @lru_cache(maxsize=1)
@@ -498,27 +529,64 @@ def _approach(old: np.ndarray, new: np.ndarray, dt: float, tau: float = BAR_TAU_
 # ---------------------------------------------------------------------- canvas
 
 
+_CANVAS_POOL: list[np.ndarray] = []
+_CANVAS_IDX = 0
+_PAINT_BUF = np.empty((262144, 3), dtype=np.float32)
+_ALPHA_BUF = np.empty((262144, 1), dtype=np.float32)
+
+
 class Canvas:
     """The window picture plus every string drawn on it (tests read .texts)."""
 
     def __init__(self, w: int | None = None, h: int | None = None, bg=BG):
+        global _CANVAS_IDX
         w, h = W if w is None else w, H if h is None else h
-        self.img = np.empty((h, w, 3), np.uint8)
-        if bg is not None:  # None: the caller paints every pixel (render: _video)
-            self.img[:] = bg
+        if bg is None and w == W and h == H:
+            if len(_CANVAS_POOL) != 2 or _CANVAS_POOL[0].shape != (h, w, 3):
+                _CANVAS_POOL[:] = [np.empty((h, w, 3), np.uint8), np.empty((h, w, 3), np.uint8)]
+            self.img = _CANVAS_POOL[_CANVAS_IDX]
+            _CANVAS_IDX ^= 1
+        else:
+            self.img = np.empty((h, w, 3), np.uint8)
+            if bg is not None:  # None: the caller paints every pixel (render: _video)
+                self.img[:] = bg
         self.texts: list[str] = []
 
-    def paint(self, x: int, y: int, alpha: np.ndarray, colour) -> None:
-        """Blend colour into img at (x, y) with alpha (h, w, 1) in 0..1; clipped to the picture."""
+    def paint(self, x: int, y: int, alpha: np.ndarray, colour, scale: float = 1.0) -> None:
+        """Blend colour into img at (x, y) with alpha (h, w, 1); clipped to the picture."""
+        global _PAINT_BUF, _ALPHA_BUF
+        if scale <= 0:
+            return
         h, w = alpha.shape[:2]
         ih, iw = self.img.shape[:2]
         xa, ya, xb, yb = max(x, 0), max(y, 0), min(x + w, iw), min(y + h, ih)
         if xa >= xb or ya >= yb:
             return
-        a = alpha[ya - y : yb - y, xa - x : xb - x]
+        rh, rw = yb - ya, xb - xa
+        a = alpha[ya - y : yb - y, (xa - x) : (xa - x + 1) if alpha.shape[1] == 1 else (xb - x)]
         reg = self.img[ya:yb, xa:xb]
+        n = rh * rw
+        if _PAINT_BUF.shape[0] < n:
+            _PAINT_BUF = np.empty((n, 3), dtype=np.float32)
+            _ALPHA_BUF = np.empty((n, 1), dtype=np.float32)
+        buf = _PAINT_BUF[:n].reshape(rh, rw, 3)
         c = np.asarray(colour, np.float32)
-        reg[:] = (reg + (c - reg) * a + 0.5).astype(np.uint8)
+        np.subtract(c, reg, out=buf)
+        if a.dtype == np.uint8:
+            na = a.shape[0] * a.shape[1]
+            ab = _ALPHA_BUF[:na].reshape(a.shape[0], a.shape[1], 1)
+            np.multiply(a, scale / 255.0, out=ab, casting="unsafe")
+            buf *= ab
+        elif scale != 1.0:
+            na = a.shape[0] * a.shape[1]
+            ab = _ALPHA_BUF[:na].reshape(a.shape[0], a.shape[1], 1)
+            np.multiply(a, scale, out=ab)
+            buf *= ab
+        else:
+            buf *= a
+        buf += reg
+        buf += 0.5
+        np.copyto(reg, buf, casting="unsafe")
 
     def text(
         self,
@@ -561,13 +629,13 @@ class Canvas:
         px, py = int(round(x)) - 2, int(round(y))
         if glow > 0:
             halo, pad = _halo(s, size, weight)
-            self.paint(px - pad, py - pad + max(1, size // 24), halo * (glow * alpha), SHADOW)
+            self.paint(px - pad, py - pad + max(1, size // 24), halo, SHADOW, glow * alpha)
         if shadow:
-            self.paint(px + 1, py + 1, ink * (0.75 * alpha), SHADOW)
+            self.paint(px + 1, py + 1, ink, SHADOW, 0.75 * alpha)
         if neon > 0:
             halo, pad = _halo(s, size, weight, 1.2)
-            self.paint(px - pad, py - pad, halo * (0.55 * neon * alpha), colour)
-        self.paint(px, py, ink if alpha >= 1 else ink * alpha, colour)
+            self.paint(px - pad, py - pad, halo, colour, 0.55 * neon * alpha)
+        self.paint(px, py, ink, colour, min(alpha, 1.0))
         return w
 
     def rrect(self, x, y, w, h, r, fill=None, alpha=1.0, border=None, bw=1, border_alpha=1.0):
@@ -577,20 +645,19 @@ class Canvas:
         r = int(min(r, w // 2, h // 2))
         if fill is not None:
             m = _rr_mask(w, h, r)
-            self.paint(x, y, m if alpha >= 1 else m * alpha, fill)
+            self.paint(x, y, m, fill, min(alpha, 1.0))
         if border is not None and bw > 0:
             self.ring(x, y, w, h, r, bw, border, border_alpha)
 
     def ring(self, x, y, w, h, r, bw, colour, alpha=1.0):
         """Border only; paints the four edge bands, not the (large) inside."""
         m = _ring_mask(w, h, r, bw)
-        if alpha < 1:
-            m = m * alpha
+        s = min(alpha, 1.0)
         band = max(r, bw) + 1
-        self.paint(x, y, m[:band], colour)
-        self.paint(x, y + h - band, m[h - band :], colour)
-        self.paint(x, y + band, m[band : h - band, :band], colour)
-        self.paint(x + w - band, y + band, m[band : h - band, w - band :], colour)
+        self.paint(x, y, m[:band], colour, s)
+        self.paint(x, y + h - band, m[h - band :], colour, s)
+        self.paint(x, y + band, m[band : h - band, :band], colour, s)
+        self.paint(x + w - band, y + band, m[band : h - band, w - band :], colour, s)
 
     def frame(
         self,
@@ -611,18 +678,18 @@ class Canvas:
             return
         cut = int(max(0, min(cut, w // 3, h // 3)))
         if fill is not None and fill_alpha > 0:
-            self.paint(x, y, _chamfer_mask(w, h, cut) * fill_alpha, fill)
+            self.paint(x, y, _chamfer_mask(w, h, cut), fill, fill_alpha)
         if glow > 0 and w * h < 2_000_000:
             g, pad = _chamfer_glow(w, h, cut)
-            self.paint(x - pad, y - pad, g * glow, colour)
+            self.paint(x - pad, y - pad, g, colour, glow)
         if line_alpha > 0:
-            self.paint(x, y, _chamfer_line(w, h, cut) * line_alpha, colour)
+            self.paint(x, y, _chamfer_line(w, h, cut), colour, line_alpha)
 
     def round_corners(self, x, y, w, h, r, bg=BG):
         """Cut the corners of a picture already drawn at (x, y, w, h) back to bg."""
         if r <= 0:
             return
-        m = 1.0 - _rr_mask(2 * r, 2 * r, r)
+        m = 255 - _rr_mask(2 * r, 2 * r, r)
         self.paint(x, y, m[:r, :r], bg)
         self.paint(x + w - r, y, m[:r, r:], bg)
         self.paint(x, y + h - r, m[r:, :r], bg)
@@ -636,25 +703,26 @@ class Canvas:
 
     def fade(self, x, y, w, h, colour, a_top: float, a_bottom: float):
         """Vertical eased fade of colour over the picture."""
-        t = np.linspace(0, 1, h, dtype=np.float32)
-        t = t * t * (3 - 2 * t)
-        a = (a_top + (a_bottom - a_top) * t)[:, None, None]
-        self.paint(x, y, np.broadcast_to(a, (h, w, 1)), colour)
+        global _PAINT_BUF
+        ih, iw = self.img.shape[:2]
+        xa, ya, xb, yb = max(x, 0), max(y, 0), min(x + w, iw), min(y + h, ih)
+        if xa >= xb or ya >= yb:
+            return
+        rh, rw = yb - ya, xb - xa
+        n = rh * rw
+        if _PAINT_BUF.shape[0] < n:
+            _PAINT_BUF = np.empty((n, 3), dtype=np.float32)
+        buf = _PAINT_BUF[:n].reshape(rh, rw, 3)
+        reg = self.img[ya:yb, xa:xb]
+        np.subtract(np.asarray(colour, np.float32), reg, out=buf)
+        buf *= _fade_ramp(h, a_top, a_bottom)[ya - y : yb - y]
+        buf += reg
+        buf += 0.5
+        np.copyto(reg, buf, casting="unsafe")
 
     def fade_x(self, x, y, w, h, colour, a_left: float, a_right: float, v_feather: int = 56):
         """Soft 2D feathered horizontal scrim (smooth on top/bottom too, zero hard edges)."""
-        tx = np.linspace(0, 1, w, dtype=np.float32)
-        tx = tx * tx * (3 - 2 * tx)
-        ax = (a_left + (a_right - a_left) * tx)[None, :]
-        ay = np.ones((h, 1), dtype=np.float32)
-        vf = min(v_feather, h // 2)
-        if vf > 1:
-            ramp = np.linspace(0, 1, vf, dtype=np.float32)
-            ramp = ramp * ramp * (3 - 2 * ramp)
-            ay[:vf, 0] = ramp
-            ay[-vf:, 0] = ramp[::-1]
-        a = (ay * ax)[..., None]
-        self.paint(x, y, a, colour)
+        self.paint(x, y, _fade_x_mask(w, h, a_left, a_right, v_feather), colour)
 
     def dot(self, cx, cy, r, colour):
         import cv2
@@ -688,7 +756,7 @@ class Canvas:
             cv2.fillPoly(m, [q], 255, cv2.LINE_AA, 2)
         else:
             cv2.polylines(m, [q], closed, 255, thickness, cv2.LINE_AA, 2)
-        self.paint(x0, y0, m.astype(np.float32)[..., None] * (alpha / 255.0), colour)
+        self.paint(x0, y0, m[..., None], colour, alpha)
 
 
 def _brackets(
@@ -750,13 +818,21 @@ class _Anim:
     task_since: float = -1e9
     prev_state: str | None = None
     go_since: float = -1e9
-    result_key: object = None
     result_since: float = -1e9
     history: list = field(default_factory=list)
     child: str | None = None
     tries_saved: int | None = None
     saved_task: int | None = None
     saved_since: float = -1e9
+    presentation_id: int | None = None
+    pending: list[tuple[dict, float]] = field(default_factory=list)
+    seen: set = field(default_factory=set)
+    active_result: dict | None = None
+    landed_since: float = -1e9
+    summary_key: object = None
+    summary_since: float = -1e9
+    cam_key: tuple | None = None
+    cam_stage: np.ndarray | None = None
 
 
 _ANIM: weakref.WeakKeyDictionary[object, _Anim] = weakref.WeakKeyDictionary()
@@ -872,9 +948,23 @@ def _place(left: list[Button], right: list[Button], pad: int) -> bool:
     return left_end + gap <= right_start
 
 
+def _ui_hidden(c) -> bool:
+    return (
+        bool(getattr(c, "hide_ui", False))
+        and c.state in ("idle", "ready", "countdown", "recording")
+        and not getattr(c, "stop_requested", False)
+    )
+
+
 def buttons(runner) -> list[Button]:
     """Bottom keyboard strip for the current state. Pure: the same Runner gives the same items."""
     c = runner.ctrl
+    if c.stop_requested:
+        return _stop_buttons()
+    if _ui_hidden(c):
+        right = [Button("H", "Show UI", "H", "ghost")]
+        _place([], right, 12)
+        return right
     st = c.state
     left: list[Button] = []
     right: list[Button] = []
@@ -888,6 +978,7 @@ def buttons(runner) -> list[Button]:
     elif st == "readiness":
         left.append(Button(None, "Press F to toggle fullscreen", kind="label"))
         right += [
+            Button("B", "Back", "B"),
             Button("N", "Next child", "N"),
             Button("Q", "Quit", "Q", "danger"),
             Button("ENTER", "Start", "Enter", "primary", GREEN),
@@ -981,17 +1072,21 @@ def _idle_or_recording_buttons(c, st: str, *, show_pause: bool = False) -> list[
                 )
             )
         right += [
+            Button("H", "Hide UI", "H"),
+            Button("B", "Back", "B"),
             Button("N", "Next child", "N"),
             Button("Q", "Quit", "Q", "danger"),
             Button("SPACE", "Start", "Space", "primary", GREEN),
         ]
     elif st == "countdown":
         right += [
+            Button("H", "Hide UI", "H"),
             Button("BACKSPACE", "Cancel", "Backspace", "danger"),
             Button("SPACE", "Start now", "Space", "primary", GREEN),
         ]
     elif st == "recording":
         right += [
+            Button("H", "Hide UI", "H"),
             Button("BACKSPACE", "Cancel", "Backspace", "danger"),
             Button("SPACE", "Stop", "Space", "primary", RED),
         ]
@@ -1263,7 +1358,7 @@ def _floor_plate(cv: Canvas, runner, now: float) -> None:
         br = project([(u + su * arm, v), (u, v), (u, v + sv * arm)])
         brackets.append(br)
         draw(br, 0.45, 7)
-    cv.paint(x0, y0, m.astype(np.float32)[..., None] * (1 / 255.0), col)
+    cv.paint(x0, y0, m[..., None], col)
     for br in brackets:
         cv.poly(br, _lighten(col, 0.25), 1.0, closed=False, thickness=3)
 
@@ -1303,7 +1398,7 @@ def _floor_plate(cv: Canvas, runner, now: float) -> None:
         )
 
 
-def _video(cv: Canvas, runner, view: str, now: float) -> None:
+def _video(cv: Canvas, runner, view: str, now: float, a: _Anim | None = None) -> None:
     import cv2
 
     area = cv.img[VY : VY + VH, VX : VX + VW]
@@ -1313,16 +1408,29 @@ def _video(cv: Canvas, runner, view: str, now: float) -> None:
         area[:] = NEUTRAL
         return
     if view == "camera" and runner.last_frame is not None:
-        if ox > 0 or oy > 0:  # bars around the picture
-            area[:] = LETTERBOX
-        pic = cv2.resize(cv2.flip(runner.last_frame, 1), (dw, dh), interpolation=cv2.INTER_LINEAR)
-        x0, y0 = max(0, ox), max(0, oy)  # paste, cutting what falls outside the window
-        w, h = min(dw - (x0 - ox), VW - x0), min(dh - (y0 - oy), VH - y0)
-        area[y0 : y0 + h, x0 : x0 + w] = pic[y0 - oy : y0 - oy + h, x0 - ox : x0 - ox + w]
-        area[:] = cv2.multiply(area, _vignette(), scale=1 / 255)
+        frame = runner.last_frame
+        key = (id(frame), VW, VH, runner.frame_size, id(cv2.flip))
+        if a is not None and a.cam_key == key and a.cam_stage is not None:
+            np.copyto(area, a.cam_stage)
+        else:
+            if ox > 0 or oy > 0:  # bars around the picture
+                area[:] = LETTERBOX
+            pic = cv2.resize(cv2.flip(frame, 1), (dw, dh), interpolation=cv2.INTER_LINEAR)
+            x0, y0 = max(0, ox), max(0, oy)  # paste, cutting what falls outside the window
+            w, h = min(dw - (x0 - ox), VW - x0), min(dh - (y0 - oy), VH - y0)
+            area[y0 : y0 + h, x0 : x0 + w] = pic[y0 - oy : y0 - oy + h, x0 - ox : x0 - ox + w]
+            cv2.multiply(area, _vignette(), scale=1 / 255, dst=area)
+            if a is not None:
+                if a.cam_stage is None or a.cam_stage.shape != area.shape:
+                    a.cam_stage = area.copy()
+                else:
+                    np.copyto(a.cam_stage, area)
+                a.cam_key = key
     else:
-        area[:] = _backdrop()
-    if runner.ctrl.state in ("readiness", "idle", "ready", "countdown"):
+        np.copyto(area, _backdrop())
+    if runner.ctrl.state in ("readiness", "idle", "ready", "countdown") and not _ui_hidden(
+        runner.ctrl
+    ):
         _floor_plate(cv, runner, now)
     if runner.last_points is not None:
         pts = runner.last_points.copy()
@@ -1416,8 +1524,6 @@ def _top_bar(cv: Canvas, runner, now: float) -> None:
         if not age_in_range(c.age):
             lo, hi = AGE_RANGE_MONTHS
             items.append((f"Outside {lo}–{hi} months", AMBER, AMBER, "semibold"))
-        if c.state != "recording":
-            items.append((f"{c.tries_saved} saved", DIM, None, "medium"))
         items.append((f"{c.child} · {c.age} months · consent {c.consent}", TEXT, None, "medium"))
 
     for label, fg, dot, weight in items:
@@ -1439,9 +1545,37 @@ def _window_frame(cv: Canvas, colour, alpha: float = 1.0) -> None:
 
 
 def _panel(cv: Canvas, x, y, w, h, alpha=0.90, colour=ACCENT):
-    cv.paint(int(x) + 4, int(y) + 8, _chamfer_mask(int(w), int(h), 18) * 0.5, SHADOW)
+    cv.paint(int(x) + 4, int(y) + 8, _chamfer_mask(int(w), int(h), 18), SHADOW, 0.5)
     cv.frame(x, y, w, h, 18, colour, fill=SURFACE, fill_alpha=alpha, line_alpha=0.85, glow=0.5)
     _brackets(cv, x - 6, y - 6, w + 12, h + 12, 22, colour, corners=("tr", "bl"), th=2)
+
+
+def _stop_rect() -> tuple[int, int, int, int]:
+    w, h = 520, 220
+    return VX + (VW - w) // 2, VY + (VH - h) // 2, w, h
+
+
+def _stop_buttons() -> list[Button]:
+    x, y, w, _h = _stop_rect()
+    btns = [
+        Button("Y", "Stop", "Y", "danger", RED),
+        Button("N", "Keep recording", "N", "primary", GREEN),
+    ]
+    gap = 16
+    widths = [_width(btn) + 16 for btn in btns]
+    bx = x + (w - sum(widths) - gap) // 2
+    for btn, bw in zip(btns, widths, strict=True):
+        btn.x, btn.y, btn.w, btn.h = bx, y + 142, bw, 46
+        bx += bw + gap
+    return btns
+
+
+def _stop_confirmation(cv: Canvas) -> None:
+    cv.dim(VX, VY, VW, VH, 0.35)
+    x, y, w, h = _stop_rect()
+    _panel(cv, x, y, w, h, 0.96, AMBER)
+    cv.text(x + w / 2, y + 42, "Stop recording?", 32, "bold", TEXT, "cm")
+    cv.text(x + w / 2, y + 88, "Recording continues until you confirm.", 18, "medium", DIM, "cm")
 
 
 def _setup_field_boxes(c) -> tuple[int, int, int, int, list[tuple[int, int, int, int]], list[str]]:
@@ -1464,10 +1598,21 @@ def _setup_field_hit(c, mx: int, my: int) -> str | None:
     if c.state != "setup":
         return None
     _, _, _, _, boxes, _ = _setup_field_boxes(c)
+    for level, (bx, by, bw, bh) in enumerate(_consent_boxes(c), 1):
+        if bx <= mx < bx + bw and by <= my < by + bh:
+            return f"CONSENT_{level}"
     for i, (bx, by, bw, bh) in enumerate(boxes):
         if bx <= mx <= bx + bw and by <= my <= by + bh:
             return f"FIELD_{i}"
     return None
+
+
+def _consent_boxes(c) -> list[tuple[int, int, int, int]]:
+    _, _, _, _, boxes, _ = _setup_field_boxes(c)
+    x, y, w, h = boxes[2]
+    gap = 8
+    cw = (w - 2 * gap) // 3
+    return [(x + i * (cw + gap), y, cw, h) for i in range(3)]
 
 
 def _setup_card(cv: Canvas, c, now: float) -> None:
@@ -1478,12 +1623,12 @@ def _setup_card(cv: Canvas, c, now: float) -> None:
     _panel(cv, x, y, w, h, 0.94)
     cx = x + 28
     yy = y + 28
-    cv.text(cx, yy, "New child", 28, "bold", TEXT, neon=0.2)
+    cv.text(cx, yy, "Edit child" if c.editing else "New child", 28, "bold", TEXT, neon=0.2)
     yy += 38
     cv.text(
         cx,
         yy,
-        "Enter moves to the next field · Backspace or click a box to go back.",
+        "Enter moves forward · Click a field or choose consent below.",
         15,
         "regular",
         DIM,
@@ -1494,9 +1639,36 @@ def _setup_card(cv: Canvas, c, now: float) -> None:
         focused = i == c.field
         cv.text(cx, yy, name.upper(), 13, "bold", ACCENT if focused else DIM)
         if i == 2:
-            cv.text(x + w - 28, yy, "1 points · 2 stick · 3 video", 14, "regular", FAINT, "rt")
+            cv.text(x + w - 28, yy, "FROM THE SIGNED FORM", 12, "semibold", FAINT, "rt")
         bx, by, bw, bh = boxes[i]
         yy = by
+        if i == 2:
+            for level, (bx, by, bw, bh) in enumerate(_consent_boxes(c), 1):
+                selected = c.form[2] == str(level)
+                cv.frame(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    9,
+                    ACCENT if selected else LINE,
+                    fill=RAISED,
+                    fill_alpha=0.95,
+                    glow=0.4 if selected else 0.0,
+                )
+                cv.text(
+                    bx + 14,
+                    by + bh / 2,
+                    str(level),
+                    25,
+                    "display",
+                    ACCENT if selected else TEXT,
+                    "lm",
+                )
+                label = ("Points only", "Stick figure", "+ Video")[level - 1]
+                cv.text(bx + 40, by + bh / 2, label, 15, "semibold", TEXT, "lm")
+            yy = by + bh + 14
+            continue
         cv.frame(
             bx,
             by,
@@ -1521,7 +1693,9 @@ def _setup_card(cv: Canvas, c, now: float) -> None:
             if not value:
                 cv.text(tx + 10, by + 23, hints[i], 17, "regular", FAINT, "lm")
         yy = by + bh + 14
-    error = c.message and not c.message.startswith(("Type", "Next child"))
+    error = c.message and not c.message.startswith(
+        ("Type", "Next child", "Consent selected", "Edit the child")
+    )
     for line in msg_lines:
         cv.text(cx, yy, line, 15, "regular", AMBER if error else DIM)
         yy += 20
@@ -1698,7 +1872,7 @@ def _countdown_overlay(cv: Canvas, runner, now: float) -> None:
     p = 1.0 - frac  # time into this digit
     cx, cy, r = VX + VW / 2, VY + VH / 2 - 20, 132
     disc = _rr_mask(2 * r + 40, 2 * r + 40, r + 20)
-    cv.paint(int(cx - r - 20), int(cy - r - 20), disc * 0.62, BG)
+    cv.paint(int(cx - r - 20), int(cy - r - 20), disc, BG, 0.62)
     _arc(cv, cx, cy, r + 16, 1.0, ACCENT, 1)
     for k in range(12):  # outer ticks
         a = math.radians(k * 30 - 90 + (now * 40) % 30)
@@ -1746,28 +1920,51 @@ def _go_overlay(cv: Canvas, a: _Anim, now: float) -> None:
 # ---------------------------------------------------------------------- task panel (detection)
 
 
+def _task_name(task: int, leg: str | None = None) -> str:
+    if task in (1, 2) and leg in ("L", "R"):
+        action = "STAND" if task == 1 else "HOP"
+        side = "LEFT" if leg == "L" else "RIGHT"
+        return f"{action} ON {side} LEG"
+    return b.TASKS[task].upper()
+
+
 def _task_content(runner, show_score: bool) -> tuple | None:
-    """(task or None, sub line, colour) for the task panel, or None when it is not shown.
+    """(task, idle, lost, or None; support leg; sub line; colour) for the activity panel.
 
     Testing mode (show_score False) uses only the Controller: the task set by key, else
     'TASK ?'. It never reads runner.detect or runner.live."""
     c = runner.ctrl
-    frames = runner.splitter.current() if getattr(runner, "splitter", None) else None
-    in_attempt = c.state == "recording" or bool(frames)
-    if c.preset_task is not None and c.state in ("idle", "ready", "recording"):
-        leg = f" · leg {c.preset_leg}" if c.preset_leg and c.preset_task != 3 else ""
-        return c.preset_task, f"Set by key{leg}", AMBER
-    if not in_attempt:
-        return None
+    if runner.last_points is None:
+        return "lost", None, "Waiting for pose", AMBER
+    if not _in_attempt(runner):
+        selected = f"Selected task {c.preset_task}" if c.preset_task is not None else ""
+        return "idle", None, selected, DIM
+    if c.preset_task is not None:
+        leg = c.preset_leg
+        if show_score and leg is None:
+            leg = (getattr(runner, "live", None) or {}).get("leg")
+        return c.preset_task, leg, "Set by key", AMBER
     if not show_score:
-        return None, "AUTO", ACCENT
+        return None, None, "AUTO", ACCENT
     detect = getattr(runner, "detect", None)
     if detect:
-        return int(detect["task"]), f"Detected · {float(detect['confidence']):.0%}", ACCENT
+        return (
+            int(detect["task"]),
+            c.preset_leg or detect.get("leg"),
+            f"Detected · {float(detect['confidence']):.0%}",
+            ACCENT,
+        )
     live = getattr(runner, "live", None)
     if live and live.get("task") and "score" in live:
-        return int(live["task"]), "Detected", ACCENT
-    return None, "Detecting…", ACCENT
+        return int(live["task"]), c.preset_leg or live.get("leg"), "Detected", ACCENT
+    return None, None, "Detecting…", ACCENT
+
+
+def _in_attempt(runner) -> bool:
+    splitter = getattr(runner, "splitter", None)
+    if splitter is not None:
+        return bool(splitter.current())
+    return runner.ctrl.state == "recording"
 
 
 TASK_PANEL_W, TASK_PANEL_H = 300, 104
@@ -1778,10 +1975,16 @@ def _task_panel_rect() -> tuple[int, int, int, int]:
 
 
 def _task_panel_text(cv: Canvas, content: tuple, x, y, w, alpha: float, record: bool) -> None:
-    task, sub, col = content
-    head = f"TASK {task}" if task else "TASK ?"
-    name = b.TASKS[task].upper() if task else "WAITING FOR MOVEMENT"
-    cv.text(x + 20, y + 16, head, 34, "display", TEXT, "lt", alpha, neon=0.6, record=record)
+    task, leg, sub, col = content
+    if task == "idle":
+        head, name = "IDLE", "WAITING FOR MOVEMENT"
+    elif task == "lost":
+        head, name = "TRACKING LOST", "MOVE INTO VIEW"
+    else:
+        head = f"TASK {task}" if task else "TASK ?"
+        name = _task_name(task, leg) if task else "WAITING FOR MOVEMENT"
+    size = min(34, int(34 * (w - 40) / max(measure(head, 34, "display"), 1)))
+    cv.text(x + 20, y + 16, head, size, "display", TEXT, "lt", alpha, neon=0.6, record=record)
     cv.text(x + 20, y + 60, name, 17, "bold", ACCENT, "lt", alpha, record=record)
     cv.text(x + w - 16, y + 84, sub, 14, "semibold", col, "rt", alpha, record=record)
 
@@ -1789,7 +1992,11 @@ def _task_panel_text(cv: Canvas, content: tuple, x, y, w, alpha: float, record: 
 def _task_panel(cv: Canvas, runner, show_score: bool, a: _Anim, now: float) -> int | None:
     """Top right: TASK n big and its name; glitch swap when the task changes. Returns its bottom."""
     content = _task_content(runner, show_score)
-    key = None if content is None else (content[0], content[1].split(" ·")[0])
+    key = (
+        None
+        if content is None
+        else (content[0], content[1] if content[0] in (1, 2) else None, content[2].split(" ·")[0])
+    )
     if key != a.task_key:
         a.task_old = a.task_content if a.task_key is not None else None
         a.task_key, a.task_since = key, now
@@ -1823,6 +2030,11 @@ def _eval_bar(cv: Canvas, runner, a: _Anim, now: float) -> None:
         a.bar = target.copy() if a.bar is None else _approach(a.bar, target, dt)
     bw, bh = 16, int(VH * 0.45)
     x, y = VX + PAD + 4, VY + (VH - bh) // 2
+    if runner.ctrl.consent in (1, 2):
+        bottom = _saved_preview_rect()[1] - 42
+        top = VY + 100
+        bh = min(bh, bottom - top)
+        y = top + (bottom - top - bh) // 2
     cv.frame(x - 5, y - 5, bw + 10, bh + 10, 6, ACCENT, fill=BG, fill_alpha=0.75, glow=0.4)
     cv.text(x + bw / 2, y - 14, "EVAL", 12, "bold", ACCENT, "cb", shadow=True)
     if a.bar is None or target is None or float(np.sum(a.bar)) <= 1e-6:
@@ -1847,57 +2059,73 @@ def _eval_bar(cv: Canvas, runner, a: _Anim, now: float) -> None:
     lead = int(np.argmax(target))
     col = SCORE_COLOURS[lead]
     centres = (y + hp + hg + hb / 2, y + hp + hg / 2, y + hp / 2)
-    ly = float(min(max(centres[lead], y + 14), y + bh - 14))
+    ly = float(min(max(centres[lead], y + 22), y + bh - 42))
     cv.poly(
         [(x + bw + 8, ly), (x + bw + 15, ly - 6), (x + bw + 15, ly + 6)], col, 1.0, thickness=-1
     )
-    cv.text(x + bw + 20, ly, f"{target[lead]:.0%}", 22, "bold", col, "lm", glow=0.8, neon=0.5)
-    cv.text(x + bw + 20, ly + 20, SCORE_NAMES[lead].upper(), 12, "bold", col, "lm", glow=0.8)
+    cv.text(x + bw + 20, ly, f"{target[lead]:.0%}", 34, "bold", col, "lm", glow=0.8, neon=0.5)
+    cv.text(x + bw + 20, ly + 28, SCORE_NAMES[lead].upper(), 20, "bold", col, "lm", glow=0.8)
 
 
 # ---------------------------------------------------------------------- result box and sidebar
 
 
-def _verdict(r: dict) -> tuple[str, tuple[int, int, int]]:
-    if r.get("check") or r.get("score") is None:
-        return "Check by teacher", PURPLE
-    sc = int(r["score"])
-    return f"{sc} {SCORE_NAMES[sc]}", SCORE_COLOURS[sc]
-
-
-def _fade(runner, item: dict, t_in: float = 0.25, t_out: float = 0.45) -> float:
-    """0..1: how much of a timed overlay ({"since", "until"} in stream seconds) to show now."""
-    now = getattr(runner, "now", None)
-    if now is None or "until" not in item:
-        return 1.0
-    a = (item["until"] - now) / t_out
-    if "since" in item:
-        a = min(a, (now - item["since"]) / t_in)
-    return float(min(max(a, 0.0), 1.0))
-
-
 def _score_words(r: dict) -> tuple[str, str, tuple[int, int, int]]:
-    """(big word, small line, colour) of one attempt: "Perfect" / "Score 2 · 83% sure"."""
+    """Verdict, confidence caption, and colour for a measured task segment."""
     if r.get("check") or r.get("score") is None:
         return "Check by teacher", "The model is unsure", PURPLE
     sc = int(r["score"])
     return (
         SCORE_NAMES[sc],
-        f"Score {sc} · {float(r.get('confidence') or 0):.0%} sure",
+        f"Model confidence · {float(r.get('confidence') or 0):.0%}",
         SCORE_COLOURS[sc],
     )
 
 
-def _observations(reasons) -> list[str]:
-    """2-3 short lines from the explain() reasons (a preview, not the report)."""
-    parts = []
-    for chunk in str(reasons or "").replace(";", ",").split(","):
-        chunk = chunk.strip().rstrip(".")
-        if chunk:
-            parts.append(chunk[0].upper() + chunk[1:])
-    if not parts:
-        parts = ["No observations yet", "The full timeline is in the saved try"]
-    return parts[:3]
+@dataclass
+class _Stat:
+    label: str
+    value: float | None
+    unit: str = ""
+    decimals: int = 1
+    detail: str = ""
+
+    def text(self, progress: float = 1.0) -> str:
+        if self.value is None:
+            return "Not available"
+        value = f"{self.value * progress:.{self.decimals}f}{self.unit}"
+        return f"{self.detail} · {value}" if self.detail else value
+
+
+def _result_stats(r: dict) -> list[_Stat]:
+    clues = r.get("clues") or {}
+    task = int(r["task"])
+    duration = (
+        clues.get("one_foot_s") if task == 1 else clues.get("duration_s", r.get("duration_s"))
+    )
+    confidence = r.get("confidence")
+    stats = [
+        _Stat("ONE-LEG TIME" if task == 1 else "SEGMENT DURATION", duration, " s"),
+        _Stat("MODEL CONFIDENCE", None if confidence is None else confidence * 100, "%", 0),
+    ]
+    if task == 1:
+        wobble = clues.get("wobble_s")
+        detail = "" if wobble is None else ("Observed" if wobble > 0 else "Not observed")
+        stats += [
+            _Stat("WOBBLE", wobble, " s", detail=detail),
+            _Stat("TOUCH-DOWNS", clues.get("touchdowns"), decimals=0),
+        ]
+    elif task == 2:
+        stats += [
+            _Stat("HOPS", clues.get("hops"), decimals=0),
+            _Stat("LONGEST PAUSE", clues.get("longest_pause_s"), " s"),
+        ]
+    else:
+        stats += [
+            _Stat("AIR TIME", clues.get("air_s"), " s", 2),
+            _Stat("JUMP SIZE", clues.get("jump_size"), " torso lengths", 2),
+        ]
+    return stats
 
 
 @dataclass
@@ -1907,83 +2135,98 @@ class _Box:
     task: int
     word: str = ""
     word_col: tuple = ACCENT
-    small: str = ""
-    headline: str = ""
-    tag: tuple | None = None  # (text, colour, dot)
-    obs: list = field(default_factory=list)
+    tag: tuple | None = None  # (text, colour)
+    stats: list[_Stat] = field(default_factory=list)
+    leg: str | None = None
 
 
 def _box_from_result(r: dict, show_score: bool) -> _Box:
     task = int(r["task"])
     if not show_score:
-        return _Box(task, "SAVED", ACCENT, "", "", None, [])
-    word, small, col = _score_words(r)
+        return _Box(task, "SAVED", ACCENT, leg=r.get("leg"))
+    word, _small, col = _score_words(r)
     tag = None
-    if "recorded" in r:
-        tag = ("Recorded", RED, True) if r.get("recorded") else ("Not recorded", DIM, False)
-    return _Box(task, word, col, small, r.get("headline", ""), tag, _observations(r.get("reasons")))
+    if r.get("saved_path"):
+        tag = ("Saved", GREEN)
+    elif "recorded" in r:
+        tag = ("Recorded", RED) if r.get("recorded") else ("Not recorded", DIM)
+    return _Box(task, word.upper(), col, tag, _result_stats(r), r.get("leg"))
 
 
 BOX_W = 560
 
 
 def _box_size(box: _Box) -> tuple[int, int]:
-    h = 28 + 44 + 30 + 60 + 26
-    if box.headline or box.tag:
-        h += 24
-    if box.obs:
-        h += 30 + 22 * len(box.obs)
-    return BOX_W, h + 18
+    return min(BOX_W, VW - 2 * PAD), 340 if box.stats else 250
 
 
-def _box_content(cv: Canvas, box: _Box, x, y, w, alpha: float) -> None:
+def _verdict_layout(word: str, w: int, h: int) -> tuple[list[str], int]:
+    lines = ["CHECK", "BY", "TEACHER"] if word == "CHECK BY TEACHER" else [word]
+    size = min(180, int((h - 100) / (len(lines) * 1.15)))
+    widest = max(measure(line, size, "display") for line in lines)
+    if widest > w - 56:
+        size = max(1, int(size * (w - 56) / widest))
+    return lines, size
+
+
+def _box_content(cv: Canvas, box: _Box, x, y, w, alpha: float, elapsed: float) -> None:
     cx = x + w / 2
-    yy = y + 28
-    cv.text(cx, yy, f"TASK {box.task}", 34, "display", TEXT, "ct", alpha, neon=0.6, glow=0.4)
-    yy += 44
-    cv.text(cx, yy, b.TASKS[box.task].upper(), 18, "bold", ACCENT, "ct", alpha)
-    yy += 30
-    big = 50 if len(box.word) < 10 else 34
-    cv.text(cx, yy + 28, box.word, big, "display", box.word_col, "cm", alpha, neon=0.9, glow=0.4)
-    yy += 60
-    if box.small:
-        cv.text(cx, yy, box.small, 17, "semibold", TEXT, "ct", alpha)
-    yy += 26
-    if box.headline or box.tag:
-        parts = []
-        if box.headline:
-            parts.append(box.headline)
-        line = "  ·  ".join(parts)
-        tw = measure(line, 15, "medium") if line else 0
-        tag_w = 0
-        if box.tag:
-            tag_w = (
-                measure(box.tag[0], 14, "bold") + (14 if box.tag[2] else 0) + (16 if line else 0)
+    _, h = _box_size(box)
+    title = f"TASK {box.task}"
+    cv.text(x + 28, y + 38, title, 30, "display", TEXT, "lm", alpha, neon=0.4)
+    name = _task_name(box.task, box.leg)
+    available = w - 56 - measure(title, 30, "display") - 24
+    size = min(22, int(22 * available / max(measure(name, 22, "bold"), 1)))
+    cv.text(x + w - 28, y + 38, name, size, "bold", ACCENT, "rm", alpha)
+    stats_alpha = _seg(elapsed, STATS_START_S, STATS_START_S + STATS_FADE_S) if box.stats else 0
+    if stats_alpha < 1:
+        lines, size = _verdict_layout(box.word, w, h)
+        centre = y + 78 + (h - 100) / 2
+        for i, line in enumerate(lines):
+            yy = centre + (i - (len(lines) - 1) / 2) * size * 1.15
+            cv.text(
+                cx,
+                yy,
+                line,
+                size,
+                "display",
+                box.word_col,
+                "cm",
+                alpha * (1 - stats_alpha),
+                neon=0.85,
+                glow=0.4,
             )
-        tx = cx - (tw + tag_w) / 2
-        if line:
-            cv.text(tx, yy, line, 15, "medium", DIM, "lt", alpha)
-            tx += tw + 16
-        if box.tag:
-            text, col, dot = box.tag
-            if dot and alpha > 0:
-                cv.dot(tx + 4, yy + 10, 4, col)
-            cv.text(tx + (14 if dot else 0), yy, text, 14, "bold", col, "lt", alpha)
-        yy += 24
-    if box.obs:
-        yy += 6
-        cv.rrect(x + 28, yy + 8, w - 56, 1, 0, fill=LINE, alpha=alpha)
-        cv.text(x + 28, yy - 2, "OBSERVATIONS", 13, "bold", ACCENT, "lt", alpha)
-        cv.text(x + w - 28, yy - 2, "preview", 13, "semibold", FAINT, "rt", alpha)
-        yy += 22
-        for line in box.obs:
-            for part in wrap(line, 15, "medium", w - 80, 1):
-                cv.text(x + 34, yy, "›", 15, "bold", ACCENT, "lt", alpha)
-                cv.text(x + 50, yy, part, 15, "medium", DIM, "lt", alpha)
-            yy += 22
+    if stats_alpha > 0:
+        sa = alpha * stats_alpha
+        progress = _ease_out((elapsed - STATS_START_S) / STATS_COUNT_S)
+        cw = (w - 68) / 2
+        for i, stat in enumerate(box.stats[:2]):
+            bx = x + 28 + i * (cw + 12)
+            cv.frame(
+                bx, y + 84, cw, 104, 10, LINE, fill=RAISED, fill_alpha=0.18 * sa, line_alpha=sa
+            )
+            cv.text(bx + 14, y + 99, stat.label, 13, "bold", DIM, "lt", sa)
+            value = stat.text(progress)
+            size = min(48, int(48 * (cw - 28) / max(measure(value, 48, "display"), 1)))
+            cv.text(bx + 14, y + 148, value, size, "display", TEXT, "lm", sa, neon=0.3)
+        for i, stat in enumerate(box.stats[2:]):
+            yy = y + 220 + i * 36
+            cv.text(x + 30, yy, stat.label, 14, "bold", ACCENT, "lm", sa)
+            cv.text(x + w - 30, yy, stat.text(), 17, "semibold", TEXT, "rm", sa)
+    if box.tag:
+        text, col = box.tag
+        cv.text(cx, y + h - 22, text, 13, "semibold", col, "cm", alpha)
 
 
-def _result_box(cv: Canvas, box: _Box, p_in: float, q_out: float, target, now: float) -> None:
+def _result_box(
+    cv: Canvas,
+    box: _Box,
+    p_in: float,
+    q_out: float,
+    target,
+    now: float,
+    elapsed: float = 0.0,
+) -> None:
     """The big centred box: opens (p_in 0..1), closes and flies to target (q_out 0..1)."""
     w, h = _box_size(box)
     x, y = VX + (VW - w) / 2, VY + (VH - h) / 2 - 20
@@ -1996,7 +2239,7 @@ def _result_box(cv: Canvas, box: _Box, p_in: float, q_out: float, target, now: f
         content = _flicker(_seg(p_in, 0.67, 1.0))
         hh = max(4.0, h * o)
         fx, fy, fw, fh = x, cy - hh / 2, w, hh
-        fill_a = 0.86
+        fill_a = 0.60
         alpha_all = 1.0
     else:
         blink = _seg(q_out, 0.0, 0.2)
@@ -2010,7 +2253,7 @@ def _result_box(cv: Canvas, box: _Box, p_in: float, q_out: float, target, now: f
         fx = x + (tx - x) * f
         fy = (cy - hh / 2) + (ty - (cy - th / 2)) * f
         fh = hh
-        fill_a = 0.86
+        fill_a = 0.60
         alpha_all = 1.0 - 0.4 * f
     cv.frame(
         fx,
@@ -2034,7 +2277,7 @@ def _result_box(cv: Canvas, box: _Box, p_in: float, q_out: float, target, now: f
     if q_out < 0.5 and k > 0.02:
         cv.poly([(bl[0] + arm, bl[1]), bl, (bl[0], bl[1] + arm)], ACCENT, line_a, False, 3)
         cv.poly([(br[0] - arm, br[1]), br, (br[0], br[1] - arm)], ACCENT, line_a, False, 3)
-    _box_content(cv, box, x, y, w, content if q_out <= 0 or content > 0 else 0.0)
+    _box_content(cv, box, x, y, w, content if q_out <= 0 or content > 0 else 0.0, elapsed)
 
 
 SIDEBAR_ROW_H = 54
@@ -2087,14 +2330,15 @@ def _history_rows(
             glow=0.2 + 0.8 * fl,
         )
         cv.rrect(x + 1, y + 10, 3, SIDEBAR_ROW_H - 28, 0, fill=col)
-        cv.text(x + 14, y + 15, f"T{task} {TASK_SHORT[task].upper()}", 17, "bold", TEXT, "lm")
+        side = {"L": "LEFT", "R": "RIGHT"}.get(r.get("leg"), "") if task != 3 else ""
+        title = f"T{task} {TASK_SHORT[task].upper()}" + (f" {side}" if side else "")
+        cv.text(x + 14, y + 15, title, 17, "bold", TEXT, "lm")
         cv.text(x + w - 12, y + 15, word.upper(), 17, "bold", col, "rm", neon=0.3)
-        when = r.get("headline") or (f"{float(r['duration_s']):.1f} s" if "duration_s" in r else "")
-        if not when and r.get("try"):
-            when = f"Try #{int(r['try'])}"
-        cv.text(x + 14, y + 34, when, 13, "medium", DIM, "lm")
-        if r.get("try") and r.get("headline"):
-            cv.text(x + w - 12, y + 34, f"Try #{int(r['try'])}", 13, "medium", FAINT, "rm")
+        duration = _result_stats(r)[0].text()
+        cv.text(x + 14, y + 34, duration, 13, "medium", DIM, "lm")
+        conf = r.get("confidence")
+        if conf is not None:
+            cv.text(x + w - 12, y + 34, f"{conf:.0%}", 13, "medium", FAINT, "rm")
         y += SIDEBAR_ROW_H
 
 
@@ -2138,7 +2382,7 @@ def _summary_moment(cv: Canvas, summary: dict, a: float) -> None:
     cv.text(
         cx,
         y + 56,
-        f"{n} {'try' if n == 1 else 'tries'} · one per task",
+        "TASK RESULTS",
         16,
         "medium",
         DIM,
@@ -2150,9 +2394,11 @@ def _summary_moment(cv: Canvas, summary: dict, a: float) -> None:
     for r in rows:
         task = int(r["task"])
         word, small, col = _score_words(r)
-        title = f"Task {task} · {b.TASKS[task]}"
+        title = f"Task {task} · {_task_name(task, r.get('leg'))}"
         cv.text(cx - 22, y, title, 21, "bold", TEXT, "rm", alpha=a, glow=0.7)
-        cv.text(cx - 22, y + 24, r.get("headline", ""), 15, "regular", DIM, "rm", alpha=a, glow=0.7)
+        cv.text(
+            cx - 22, y + 24, _result_stats(r)[0].text(), 15, "regular", DIM, "rm", alpha=a, glow=0.7
+        )
         cv.text(cx + 22, y, word, 26, "bold", col, "lm", alpha=a, glow=0.7, neon=0.4)
         cv.text(cx + 22, y + 24, small, 15, "regular", DIM, "lm", alpha=a, glow=0.7)
         y += 64
@@ -2161,8 +2407,60 @@ def _summary_moment(cv: Canvas, summary: dict, a: float) -> None:
 # ---------------------------------------------------------------------- the HUD of one picture
 
 
-def _same_bout(r: dict, card: dict | None) -> bool:
-    return card is not None and r.get("bout") is not None and r.get("bout") is card.get("bout")
+def _result_key(result: dict) -> tuple:
+    if "presentation_key" in result:
+        return "event", result["presentation_key"]
+    if result.get("bout") is not None:
+        return "bout", id(result["bout"])
+    return "saved", result["saved_path"]
+
+
+def _advance_results(runner, a: _Anim, now: float) -> None:
+    """Copy result references into a presentation queue; capture and saving never wait for it."""
+    child = runner.ctrl.child
+    generation = runner.presentation_id
+    if a.child != child or a.presentation_id != generation:
+        if a.child != child or runner.gesture_flow:
+            a.history.clear()
+        a.child, a.presentation_id = child, generation
+        a.pending.clear()
+        a.seen.clear()
+        a.active_result = None
+        a.landed_since = a.summary_since = -1e9
+        a.summary_key = None
+    for result in runner.presentation_results:
+        key = _result_key(result)
+        if key not in a.seen:
+            a.seen.add(key)
+            a.pending.append((result, now))
+    if a.active_result is None and a.pending:
+        a.active_result, a.result_since = a.pending.pop(0)
+    while a.active_result is not None and now - a.result_since >= BOX_SHOW_S:
+        a.history.append(a.active_result)
+        a.landed_since = a.result_since + BOX_SHOW_S
+        if a.pending:
+            a.active_result, arrived = a.pending.pop(0)
+            a.result_since = max(a.landed_since, arrived)
+        else:
+            a.active_result = None
+
+
+def _queued_box(cv: Canvas, a: _Anim, now: float, top: int) -> None:
+    if a.active_result is None:
+        return
+    phase = _box_phase_clock(a.result_since, now)
+    if phase is None:
+        return
+    x, y, w = _sidebar_geom(top)
+    _result_box(
+        cv,
+        _box_from_result(a.active_result, True),
+        phase[0],
+        phase[1],
+        (x, y, w, SIDEBAR_ROW_H - 8),
+        now,
+        elapsed=now - a.result_since,
+    )
 
 
 def _box_phase_stream(runner, card: dict) -> tuple[float, float]:
@@ -2187,49 +2485,50 @@ def _flash_amount(dt: float) -> float:
 
 
 def _gesture_hud(cv: Canvas, runner, a: _Anim, now: float, top: int) -> None:
-    """show_score in gesture mode: result box, attempts of the recording, summary."""
+    """Show each verdict, then its statistics, then land it before starting the next card."""
     c = runner.ctrl
-    summary = runner.summary_card()
-    if summary is not None:
-        _summary_moment(cv, summary, _fade(runner, summary))
-        return
-    card = runner.card()
-    if c.state == "recording":
-        rows, title = list(runner.rec_bouts), "THIS RECORDING"
-    else:
-        rows, title = list(runner.preview_bouts), "DETECTED · NOT RECORDED"
-    shown = [r for r in rows if not _same_bout(r, card)]
-    last = getattr(runner, "intermezzo", None)
-    flash = 0.0
-    if card is None and last is not None and shown and _same_bout(shown[-1], last):
-        flash = _flash_amount(float(getattr(runner, "now", 0.0)) - last["until"])
-    if shown or (card is not None and rows):
-        _history_rows(cv, shown, title, top, flash, [], reserve=card is not None)
-    if card is not None:
-        x, y, w = _sidebar_geom(top)
-        p_in, q_out = _box_phase_stream(runner, card)
-        _result_box(
-            cv, _box_from_result(card, True), p_in, q_out, (x, y, w, SIDEBAR_ROW_H - 8), now
+    _advance_results(runner, a, now)
+    summary = runner.summary
+    if summary is not None and c.state in ("idle", "ready") and a.active_result is None:
+        from app.demo import SUMMARY_S
+
+        if a.summary_key is not summary:
+            a.summary_key, a.summary_since = summary, now
+        elapsed = now - a.summary_since
+        if elapsed < SUMMARY_S:
+            alpha = min(_clip01(elapsed / 0.25), _clip01((SUMMARY_S - elapsed) / 0.45))
+            _summary_moment(cv, summary, alpha)
+            return
+    recorded = c.state == "recording" or any(r.get("recorded") for r in a.history)
+    if a.active_result is not None:
+        recorded = recorded or a.active_result.get("recorded")
+    title = (
+        ("THIS RECORDING" if c.state == "recording" else "SAVED TASKS")
+        if recorded
+        else "DETECTED · NOT RECORDED"
+    )
+    if a.history or a.active_result is not None:
+        _history_rows(
+            cv,
+            a.history,
+            title,
+            top,
+            _flash_amount(now - a.landed_since),
+            [],
+            reserve=a.active_result is not None,
         )
+    _queued_box(cv, a, now, top)
 
 
 def _classic_hud(cv: Canvas, runner, a: _Anim, now: float, top: int) -> None:
     """show_score in manual/auto mode: hint, result box after a save, saved tries of the child."""
     c = runner.ctrl
-    if a.child != c.child:
-        a.child, a.history = c.child, []
+    _advance_results(runner, a, now)
     result = getattr(runner, "result", None)
-    if result is not None:
-        key = result.get("try")
-        if key != a.result_key:
-            a.result_key, a.result_since = key, now
-            a.history = [h for h in a.history if h.get("try") != key] + [dict(result)]
     live = getattr(runner, "live", None)
     hint = live if live and "hint" in live else None
     if c.state not in ("idle", "ready"):
         return
-    rows = list(a.history)
-    phase = _box_phase_clock(a.result_since, now) if result is not None else None
     extra: list[str] = []
     if hint:
         extra.append(hint["hint"])
@@ -2242,25 +2541,13 @@ def _classic_hud(cv: Canvas, runner, a: _Anim, now: float, top: int) -> None:
             )
         elif result.get("pinned"):
             extra.append("Task prioritized by key")
-    flying = phase is not None and phase[1] < 1.0
-    shown = rows[:-1] if flying and rows else rows
-    flash = 0.0
-    if result is not None and not flying:
-        flash = _flash_amount(now - (a.result_since + BOX_SHOW_S))
-    if rows or extra:
+    flying = a.active_result is not None
+    if a.history or flying or extra:
         title = "LAST SAVED TRY" if result is not None else "READY TO RECORD"
-        _history_rows(cv, shown, title, top, flash, extra, reserve=flying)
-    if flying and result is not None:
-        x, y, w = _sidebar_geom(top)
-        y += 22 * len(extra)
-        _result_box(
-            cv,
-            _box_from_result(result, True),
-            phase[0],
-            phase[1],
-            (x, y, w, SIDEBAR_ROW_H - 8),
-            now,
+        _history_rows(
+            cv, a.history, title, top, _flash_amount(now - a.landed_since), extra, reserve=flying
         )
+    _queued_box(cv, a, now, top + 22 * len(extra))
 
 
 def _testing_box(cv: Canvas, runner, a: _Anim, now: float) -> None:
@@ -2270,7 +2557,7 @@ def _testing_box(cv: Canvas, runner, a: _Anim, now: float) -> None:
     target = (VX + VW - PAD - CARD_W, VY + VH / 2, CARD_W, SIDEBAR_ROW_H - 8)
     if card is not None:
         p_in, q_out = _box_phase_stream(runner, card)
-        box = _Box(int(card["task"]), "DETECTED", ACCENT)
+        box = _Box(int(card["task"]), "DETECTED", ACCENT, leg=card.get("leg"))
         _result_box(cv, box, p_in, q_out, target, now)
         return
     if c.state == "confirm":
@@ -2284,22 +2571,83 @@ def _testing_box(cv: Canvas, runner, a: _Anim, now: float) -> None:
     phase = _box_phase_clock(a.saved_since, now)
     if phase is None or a.saved_task not in (1, 2, 3) or c.state not in ("idle", "ready"):
         return
-    _result_box(cv, _Box(int(a.saved_task), "SAVED", ACCENT), phase[0], phase[1], target, now)
+    box = _Box(int(a.saved_task), "SAVED", ACCENT, leg=c.choice_leg)
+    _result_box(cv, box, phase[0], phase[1], target, now)
+
+
+def _saved_preview_rect() -> tuple[int, int, int, int]:
+    w, h = min(280, VW // 4), 180
+    return VX + PAD, BAR_Y - h - 24, w, h
+
+
+def _saved_as_preview(cv: Canvas, runner) -> None:
+    consent = runner.ctrl.consent
+    if consent not in (1, 2) or runner.ctrl.state == "setup":
+        return
+    import cv2
+
+    from viz.replay import MIN_SCORE as POINT_SCORE
+    from viz.replay import draw_figure, fit_transform, side_colour
+
+    x, y, w, h = _saved_preview_rect()
+    cv.text(x, y - 12, "SAVED AS", 15, "bold", ACCENT, "lb", shadow=True)
+    cv.text(x + w, y - 12, "LIVE PREVIEW", 11, "semibold", DIM, "rb", shadow=True)
+    cv.frame(x, y, w, h, 12, ACCENT, fill=BG, fill_alpha=0.98, line_alpha=0.8)
+    ih, iw = h - 42, w - 16
+    img = np.full((ih, iw, 3), BG, dtype=np.uint8)
+    points = runner.last_points
+    visible = False
+    if points is not None:
+        points = points.copy()
+        points[~np.isfinite(points).all(axis=1)] = 0
+        seen = points[:, 2] > POINT_SCORE
+        visible = bool(np.any(seen))
+        if visible:
+            scale, ox, oy = fit_transform(points[None], (iw, ih), margin=0.08)
+            if consent == 2:
+                draw_figure(img, points, scale, ox, oy, labels=False, thick=1)
+            else:
+                xy = np.round(points[:, :2] * scale + (ox, oy)).astype(int)
+                for idx in np.flatnonzero(seen):
+                    cv2.circle(img, tuple(xy[idx]), 2, side_colour(int(idx)), -1, cv2.LINE_AA)
+    cv.img[y + 8 : y + 8 + ih, x + 8 : x + 8 + iw] = img
+    if not visible:
+        cv.text(x + w / 2, y + 8 + ih / 2, "WAITING FOR POSE", 14, "semibold", DIM, "cm")
+    caption = "POINTS ONLY · JSON" if consent == 1 else "STICK FIGURE · MP4"
+    cv.text(x + w / 2, y + h - 16, caption, 15, "bold", TEXT, "cm")
+
+
+def _effective_view(view: str, consent: int | None) -> str:
+    if consent is None:
+        return "neutral"
+    return view
 
 
 def render(runner, view: str = "stick", show_score: bool = False) -> Canvas:
     """The fullscreen window picture for the Runner's current state.
 
     view: stick (stick figure on a dark backdrop), camera (mirrored camera picture with the
-    stick figure on top), neutral (no person shown).
+    stick figure on top), neutral (plain main picture). SAVED AS is a separate output preview.
     """
     c = runner.ctrl
+    view = _effective_view(view, c.consent)
     now = _clock()
     a = _anim(runner)
     if a.prev_state == "countdown" and c.state == "recording":
         a.go_since = now
     cv = Canvas(bg=None)  # _video paints every pixel
-    _video(cv, runner, view, now)
+    _video(cv, runner, view, now, a)
+    if _ui_hidden(c):
+        if show_score and hasattr(runner, "presentation_results"):
+            _advance_results(runner, a, now)
+        btns = buttons(runner)
+        pointer = getattr(runner, "pointer", None)
+        over = hit(btns, *pointer) if pointer else None
+        for btn in btns:
+            _draw_button(cv, btn, hovered=btn.key is not None and btn.key == over)
+        a.prev_state = c.state
+        a.t_last = now
+        return cv
     if c.state in ("setup", "confirm"):
         cv.dim(VX, VY, VW, VH, 0.38)
     _top_bar(cv, runner, now)
@@ -2322,9 +2670,10 @@ def render(runner, view: str = "stick", show_score: bool = False) -> Canvas:
         bottom = _task_panel(cv, runner, show_score, a, now)
         top = (bottom + 18) if bottom is not None else VY + 80
         if show_score:
-            frames = runner.splitter.current() if getattr(runner, "splitter", None) else None
-            if view != "neutral" and (c.state == "recording" or frames):
+            if view != "neutral" and runner.last_points is not None and _in_attempt(runner):
                 _eval_bar(cv, runner, a, now)
+            else:
+                a.bar = None
             if getattr(runner, "gesture_flow", False):
                 _gesture_hud(cv, runner, a, now, top)
             else:
@@ -2339,18 +2688,57 @@ def render(runner, view: str = "stick", show_score: bool = False) -> Canvas:
     if c.state == "countdown":
         _countdown_overlay(cv, runner, now)
     _go_overlay(cv, a, now)
+    _saved_as_preview(cv, runner)
     if c.state not in ("setup", "confirm", "countdown") and not (
         c.state == "recording" and c.message == "Recording. Space stops."
     ):
         _toast(cv, c.message)
     btns = buttons(runner)
-    _draw_primary_divider(cv, btns)
+    if c.stop_requested:
+        _stop_confirmation(cv)
+    else:
+        _draw_primary_divider(cv, btns)
     pointer = getattr(runner, "pointer", None)
     over = hit(btns, *pointer) if pointer else None
     for btn in btns:
         _draw_button(cv, btn, hovered=btn.key is not None and btn.key == over)
     a.prev_state = c.state
     a.t_last = now
+    return cv
+
+
+@dataclass
+class _Splash:
+    since: float
+    dismissed: bool = False
+
+    def active(self, now: float) -> bool:
+        return not self.dismissed and now - self.since < SPLASH_S
+
+    def consume(self, key: str | None, now: float) -> bool:
+        if key == "SPLASH_SKIP":
+            self.dismissed = True
+            return True
+        if not self.active(now) or key in (None, "ESC"):
+            return False
+        if key in ("ENTER", "SPACE"):
+            self.dismissed = True
+        return True
+
+
+def draw_splash(elapsed: float) -> Canvas:
+    cv = Canvas(bg=None)
+    cv.img[:] = _backdrop()
+    alpha = min(_seg(elapsed, 0.0, 0.3), 1 - _seg(elapsed, SPLASH_S - 0.25, SPLASH_S))
+    cx, cy = W / 2, H / 2
+    cv.text(cx, cy - 95, "GROUP 11", 30, "display", ACCENT, "cm", alpha, neon=0.5)
+    title = "GROSS MOTOR PERFORMANCE ANALYZER"
+    size = min(40, int(40 * (W - 2 * PAD - 48) / max(measure(title, 40, "display"), 1)))
+    cv.text(cx, cy - 10, title, size, "display", TEXT, "cm", alpha, neon=0.4)
+    line_w = min(W - 4 * PAD, 900) * _ease_out(elapsed / 0.7)
+    cv.rrect(cx - line_w / 2, cy + 44, line_w, 2, 0, fill=ACCENT, alpha=alpha)
+    cv.text(cx, cy + 94, "EECS X KEE", 22, "display", DIM, "cm", alpha)
+    cv.text(cx, H - 52, "Click or press Enter to continue", 15, "medium", DIM, "cm", alpha)
     return cv
 
 
@@ -2388,9 +2776,10 @@ def run_window(
         set_prop(title, prop_fs, win_fs if is_fs else win_norm)
 
     clicks: list[str] = []
+    splash = _Splash(_clock())
     set_mouse = getattr(cv2, "setMouseCallback", None)
     if set_mouse is not None:
-        set_mouse(title, _mouse_handler(runner, clicks, cv2))
+        set_mouse(title, _mouse_handler(runner, clicks, cv2, splash))
     worker = PoseWorker(stream, paced=paced)
     try:
         while not runner.quit:
@@ -2403,9 +2792,13 @@ def run_window(
                 )
             elif worker.ended and worker.items.empty():
                 runner.ctrl.message = "The video ended. Press Q to quit."
-            cv2.imshow(title, draw(runner))
+            now = _clock()
+            picture = draw_splash(now - splash.since).img if splash.active(now) else draw(runner)
+            cv2.imshow(title, picture)
             k = key_name(cv2.waitKeyEx(1))
-            if (
+            if splash.consume(k, _clock()):
+                pass
+            elif (
                 k == "F"
                 and runner.ctrl.state != "setup"
                 and set_prop is not None
@@ -2417,7 +2810,9 @@ def run_window(
             else:
                 runner.press(k)
             while clicks and not runner.quit:
-                runner.press(clicks.pop(0))
+                key = clicks.pop(0)
+                if not splash.consume(key, _clock()):
+                    runner.press(key)
             if cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
                 break
     finally:
@@ -2431,7 +2826,7 @@ def run_window(
     return runner.saved
 
 
-def _mouse_handler(runner, clicks: list, cv2):
+def _mouse_handler(runner, clicks: list, cv2, splash: _Splash | None = None):
     """A click is a press and release on the same button; it queues that button's key."""
     down = getattr(cv2, "EVENT_LBUTTONDOWN", 1)
     up = getattr(cv2, "EVENT_LBUTTONUP", 4)
@@ -2439,6 +2834,14 @@ def _mouse_handler(runner, clicks: list, cv2):
 
     def on_mouse(event, x, y, _flags, _param):
         runner.pointer = (x, y)
+        if splash is not None and splash.active(_clock()):
+            if event == down:
+                pressed["key"] = "SPLASH_SKIP"
+            elif event == up:
+                if pressed["key"] == "SPLASH_SKIP":
+                    clicks.append("SPLASH_SKIP")
+                pressed["key"] = None
+            return
         if event == down:
             pressed["key"] = hit(buttons(runner), x, y) or _setup_field_hit(runner.ctrl, x, y)
         elif event == up:

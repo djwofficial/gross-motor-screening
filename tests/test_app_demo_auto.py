@@ -153,6 +153,7 @@ def test_space_stopped_try_is_also_auto_saved(tmp_path, guess):
     for _ in range(60):
         r.feed(stream.read())
     r.press("SPACE", clock())
+    r.press("Y", clock())
     assert r.ctrl.state == "idle" and len(r.saved) == 1
 
 
@@ -189,6 +190,7 @@ def test_detecting_chip_only_with_show_score(tmp_path, guess):
     to_idle(r, clock)
     guess["value"] = (3, "L", 0.87)
     r.press("SPACE", clock())
+    r.feed(FakePoseStream(task=3).read())
     shown = screen.render(r, "camera", show_score=True).texts
     assert "TASK ?" in shown and "Detecting…" in shown  # cyber task panel (Marty, 2026-11-26)
     stream = FakePoseStream(task=3, seed=0)
@@ -202,7 +204,7 @@ def test_detecting_chip_only_with_show_score(tmp_path, guess):
     assert "detecting" not in hidden and "87%" not in hidden
     r.press("2", clock())
     shown = screen.render(r, "camera", show_score=True).texts
-    assert "TASK 2" in shown and "HOP ON ONE LEG" in shown and "Set by key" in shown
+    assert "TASK 2" in shown and "HOP ON LEFT LEG" in shown and "Set by key" in shown
 
 
 def test_testing_mode_unchanged(tmp_path, guess):

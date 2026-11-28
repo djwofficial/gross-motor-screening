@@ -65,19 +65,19 @@ def _standing_points(frame_size, on_plate: bool) -> np.ndarray:
     return pts
 
 
-def _to_idle(r, child="K00") -> None:
+def _to_idle(r, child="K00", consent="3") -> None:
     t = [0.0]
 
     def clk():
         t[0] += 10.0
         return t[0]
 
-    for k in [*child, "ENTER", "4", "5", "ENTER", "3", "ENTER"]:
+    for k in [*child, "ENTER", "4", "5", "ENTER", consent, "ENTER"]:
         r.press(k)
     r.press("ENTER", clk())
 
 
-def _attempt(task: int, score: int, conf: float, recorded: bool, now: float) -> dict:
+def _attempt(task: int, score: int, conf: float, recorded: bool, now: float, leg="R") -> dict:
     heads = {1: "3.2 s on one leg", 2: "6 hops · 3.1 s", 3: "Jump · 1.4 s"}
     reasons = {
         1: "stood on one leg 3.2 s, foot down once at 2.0 s, arms steady",
@@ -86,12 +86,22 @@ def _attempt(task: int, score: int, conf: float, recorded: bool, now: float) -> 
     }
     return {
         "task": task,
-        "leg": "R",
+        "leg": leg,
         "score": score,
         "confidence": conf,
         "check": False,
         "reasons": reasons[task],
         "duration_s": 3.2,
+        "clues": {
+            "duration_s": 3.2,
+            "one_foot_s": 3.2,
+            "wobble_s": 0.4,
+            "touchdowns": 1.0,
+            "hops": 6.0,
+            "longest_pause_s": 0.3,
+            "air_s": 0.31,
+            "jump_size": 0.84,
+        },
         "headline": heads[task],
         "recorded": recorded,
         "bout": object(),
@@ -119,6 +129,15 @@ def main(argv=None) -> int:
         path = args.out / f"{name}.png"
         cv2.imwrite(str(path), img)
         written.append(path.name)
+
+    for i, elapsed in enumerate((0.1, 0.7, 1.8)):
+        path = args.out / f"00_splash_{i}.png"
+        cv2.imwrite(str(path), screen.draw_splash(elapsed).img)
+        written.append(path.name)
+    setup = DemoRunner(tmp / "setup", mode="gesture", frame_size=fs)
+    shot("00_setup_no_consent", setup)
+    setup.press("CONSENT_2")
+    shot("00_setup_consent_selected", setup)
 
     for show, pre in ((True, ""), (False, "t_")):
         r = DemoRunner(tmp / f"g{pre}", mode="gesture", frame_size=fs)
@@ -160,6 +179,7 @@ def main(argv=None) -> int:
             "task": 1,
             "proba": (0.08, 0.20, 0.72),
         }
+        r.splitter.cur = list(r.buf)
         shot(f"{pre}05_detect", r, show)
         clock.t = 1012.0
         shot(f"{pre}05_detect_settled", r, show)
@@ -178,23 +198,37 @@ def main(argv=None) -> int:
         clock.t = 1014.0
         shot(f"{pre}06_task_change_done", r, show)
 
-        # result box: in, hold, out (stream time drives the card window)
+        # Result presentation uses wall time; the task-only testing card uses stream time.
         first = _attempt(1, 2, 0.88, True, 60.0)
         r.rec_bouts = [first]
+        r.presentation_results = [first]
+        clock.t = 1016.0
+        screen.render(r, "camera", show_score=show)
+        clock.t = 1020.0
+        screen.render(r, "camera", show_score=show)
         card = {**_attempt(2, 1, 0.71, True, 60.0), "since": 60.0, "until": 62.5}
         r.rec_bouts.append(card)
+        r.presentation_results.append(card)
         r.intermezzo = card
+        r.splitter.cur = None
         r.detect, r.live = None, None
+        screen.render(r, "camera", show_score=show)
         for i, dt in enumerate((0.08, 0.25, 0.45)):
             r.now = 60.0 + dt
             clock.t = 1020.0 + dt
             shot(f"{pre}07_result_in_{i}", r, show)
         r.now = 61.2
+        clock.t = 1021.2
         shot(f"{pre}07_result_hold", r, show)
+        for i, dt in enumerate((1.65, 1.8, 2.2)):
+            clock.t = 1020.0 + dt
+            shot(f"{pre}07_result_stats_{i}", r, show)
         for i, dt in enumerate((0.42, 0.25, 0.08)):
             r.now = 62.5 - dt
+            clock.t = 1020.0 + screen.BOX_SHOW_S - dt
             shot(f"{pre}08_result_out_{i}", r, show)
         r.now = 62.6
+        clock.t = 1020.0 + screen.BOX_SHOW_S + 0.1
         shot(f"{pre}09_sidebar_flash", r, show)
 
         # summary after the X
@@ -208,7 +242,81 @@ def main(argv=None) -> int:
         ]
         r.summary = {"rows": rows, "since": 70.0, "until": 76.0}
         r.now = 71.0
+        clock.t = 1030.0
+        screen.render(r, "camera", show_score=show)
+        clock.t += 0.3
         shot(f"{pre}10_summary", r, show)
+
+    # Each large verdict, including the long teacher-check label, and its later statistics.
+    r = DemoRunner(tmp / "verdicts", mode="gesture", frame_size=fs)
+    _to_idle(r)
+    r.last_points = _standing_points(fs, on_plate=True)
+    r.ctrl.state = "recording"
+    for i, (score, check, label) in enumerate(
+        ((2, False, "perfect"), (1, False, "good"), (0, False, "bad"), (2, True, "teacher"))
+    ):
+        r._reset_presentation()
+        row = _attempt(1, score, 0.88 if not check else 0.42, True, 0.0)
+        row["check"] = check
+        r.presentation_results.append(row)
+        clock.t = 1100.0 + i * 10
+        screen.render(r, "camera", show_score=True)
+        clock.t += 1.0
+        shot(f"12_{label}_verdict", r)
+        clock.t += 1.2
+        shot(f"12_{label}_stats", r)
+
+    r = DemoRunner(tmp / "legs", mode="gesture", frame_size=fs)
+    _to_idle(r)
+    r.last_points = _standing_points(fs, on_plate=True)
+    r.ctrl.state = "recording"
+    for i, (task, leg) in enumerate(((1, "L"), (1, "R"), (2, "L"), (2, "R"), (3, "R"))):
+        r._reset_presentation()
+        prefix = f"13_task{task}_{leg.lower()}"
+        clock.t = 1200.0 + i * 10
+        r.splitter.cur = [(0.0, r.last_points, None)]
+        r.detect = {"task": task, "leg": leg, "confidence": 0.91}
+        r.live = {"task": task, "leg": leg, "score": 2, "proba": (0.05, 0.07, 0.88)}
+        screen.render(r, "camera", show_score=True)
+        clock.t += 0.6
+        shot(f"{prefix}_live", r)
+        r.splitter.cur = None
+        r.detect = r.live = None
+        r.presentation_results.append(_attempt(task, 2, 0.88, True, 0.0, leg=leg))
+        screen.render(r, "camera", show_score=True)
+        clock.t += 1.0
+        shot(f"{prefix}_verdict", r)
+        clock.t += 1.2
+        shot(f"{prefix}_stats", r)
+        clock.t += 2.0
+        shot(f"{prefix}_sidebar", r)
+
+    r._reset_presentation()
+    r.press("SPACE", 9999.0)
+    clock.t = 1300.0
+    shot("14_stop_confirmation", r)
+    shot("t_14_stop_confirmation", r, False)
+
+    for level in (1, 2, 3):
+        r = DemoRunner(tmp / f"consent{level}", mode="gesture", frame_size=fs)
+        _to_idle(r, f"T{level}0", str(level))
+        r.last_points = _standing_points(fs, on_plate=True)
+        clock.t = 1400.0
+        screen.render(r, "camera", show_score=True)
+        clock.t += 0.6
+        shot(f"15_consent_{level}", r)
+        if level in (1, 2):
+            r.ctrl.state = "recording"
+            r.splitter.cur = [(0.0, r.last_points, None)]
+            r.detect = {"task": 1, "leg": "R", "confidence": 0.91}
+            r.live = {"task": 1, "leg": "R", "score": 2, "proba": (0.05, 0.07, 0.88)}
+            clock.t += 1.0
+            shot(f"15_consent_{level}_recording", r)
+
+    r = DemoRunner(tmp / "edit", mode="gesture", frame_size=fs)
+    _to_idle(r, "T00", "2")
+    r.press("B", 9999.0)
+    shot("16_back_edit_child", r)
 
     # testing mode with the plain Runner (app.ui without --show-score): result box after a save
     r = Runner(tmp / "plain", mode="auto", frame_size=fs)

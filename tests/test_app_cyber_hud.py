@@ -92,9 +92,10 @@ def test_go_after_the_countdown_then_the_task_panel(tmp_path, fake_clock):
     texts = screen.render(r, "camera", show_score=True).texts
     assert "3" in texts and "Get ready" in texts
     r.ctrl.state = "recording"
+    r.last_points = make_fake_try(1).points[0]
     fake_clock["now"] += 0.1
     texts = screen.render(r, "camera", show_score=True).texts
-    assert "GO" in texts and "TASK ?" in texts
+    assert "GO" in texts and "IDLE" in texts
     fake_clock["now"] += 1.0
     assert "GO" not in screen.render(r, "camera", show_score=True).texts
 
@@ -117,6 +118,7 @@ def _attempt(task, recorded=True):
         "check": False,
         "reasons": "stood on one leg 3.2 s, arms steady",
         "duration_s": 3.2,
+        "clues": {"duration_s": 3.2, "one_foot_s": 3.2, "hops": 6, "longest_pause_s": 0.4},
         "headline": "3.2 s on one leg",
         "recorded": recorded,
         "bout": object(),
@@ -129,14 +131,26 @@ def test_result_box_and_sidebar_with_show_score(tmp_path, fake_clock):
     r.ctrl.state = "recording"
     first, card = _attempt(1), _attempt(2)
     r.rec_bouts = [first, card]
+    r.presentation_results = [first]
+    screen.render(r, "camera", show_score=True)
+    fake_clock["now"] += screen.BOX_SHOW_S
+    screen.render(r, "camera", show_score=True)
+    r.presentation_results.append(card)
+    screen.render(r, "camera", show_score=True)
+    fake_clock["now"] += 1.0
     r.intermezzo = {**card, "since": 10.0, "until": 12.5}
     r.now = 11.0
     texts = screen.render(r, "camera", show_score=True).texts
-    assert {"TASK 2", "Perfect", "Score 2 · 88% sure", "OBSERVATIONS", "preview"} <= set(texts)
-    assert "THIS RECORDING" in texts and "T1 STAND" in texts and "T2 HOP" not in texts
+    assert {"TASK 2", "PERFECT"} <= set(texts)
+    assert "MODEL CONFIDENCE" not in texts
+    assert "THIS RECORDING" in texts and "T1 STAND RIGHT" in texts and "T2 HOP RIGHT" not in texts
+    fake_clock["now"] += 1.2
+    texts = screen.render(r, "camera", show_score=True).texts
+    assert {"MODEL CONFIDENCE", "88%", "HOPS", "6", "3.2 s"} <= set(texts)
+    fake_clock["now"] += screen.BOX_SHOW_S
     r.now = 12.6  # the box has landed: the new row is in the sidebar
     texts = screen.render(r, "camera", show_score=True).texts
-    assert "T2 HOP" in texts and "T1 STAND" in texts and "OBSERVATIONS" not in texts
+    assert "T2 HOP RIGHT" in texts and "T1 STAND RIGHT" in texts and "MODEL CONFIDENCE" not in texts
     assert "Reference only, not a diagnosis." not in texts
 
 
@@ -144,6 +158,8 @@ def test_testing_mode_shows_task_but_never_a_score(tmp_path, fake_clock):
     r = DemoRunner(tmp_path, mode="gesture")
     to_idle(r)
     r.ctrl.state = "recording"
+    r.last_points = make_fake_try(1).points[0]
+    r.splitter.cur = [(0.0, r.last_points, None)]
     r.detect = {"task": 2, "leg": "R", "confidence": 0.9}
     r.live = {"score": 2, "confidence": 0.9, "reasons": "x", "task": 2, "proba": (0, 0.1, 0.9)}
     card = _attempt(2)

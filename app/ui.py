@@ -23,8 +23,9 @@ Screens (Controller.state):
     confirm    shows the guessed task and leg: Enter confirms, 1/2/3 and L/R correct,
                Backspace cancels the try
 
-Keys: 1/2/3 task, L/R leg, Space manual start/stop (fallback, also in automatic mode),
-Enter confirm, Backspace cancel the try, N next child, V video on/off (consent level 3 only;
+Keys: 1/2/3 task, L/R leg, Space manual start/request Stop (also in automatic mode),
+Y confirms Stop; N/Esc keeps recording while the Stop dialog is open.
+Enter confirm, Backspace cancel the try, B back/edit child, N next child, V video on/off (consent level 3 only;
 the camera picture of each confirmed try is saved by live.video_writer),
 Q quit (Esc in the setup screen).
 
@@ -43,12 +44,11 @@ import sys
 import threading
 import time
 from collections import deque
-from datetime import date
 from pathlib import Path
 
 import numpy as np
 
-from app.session import AGE_RANGE_MONTHS, Session, age_in_range
+from app.session import AGE_RANGE_MONTHS, DEFAULT_OUT_DIR, Session, age_in_range, save_try_bundle
 from common.body25 import TASKS
 from common.format import Try
 
@@ -86,6 +86,7 @@ class Controller:
     ("save", task, leg, corrected)  operator confirmed         ("video", on)   V pressed
     ("ready_ok",)                   readiness accepted         ("quit",)
     ("countdown",)                  open palm seen (gesture)   ("cancel_countdown",)
+    Space requests Stop without changing state; Y confirms, N/Esc dismisses the request.
     It never holds a score, so nothing it shows can contain one.
 
     mode: "auto" (Segmenter starts and ends each try), "manual" (Space), or "gesture" (app.demo:
@@ -99,6 +100,7 @@ class Controller:
         self.state = "setup"
         self.form = ["", "", ""]
         self.field = 0
+        self.editing = False
         self.child: str | None = None
         self.age: int | None = None
         self.consent: int | None = None
@@ -107,6 +109,8 @@ class Controller:
         self.preset_task: int | None = None
         self.preset_leg: str | None = None
         self.manual = False  # the current recording was started with Space
+        self.stop_requested = False
+        self.hide_ui = False
         self.guess: tuple[int, str, float] | None = None
         self.choice_task: int | None = None
         self.choice_leg: str | None = None
@@ -125,6 +129,22 @@ class Controller:
         if k == self._last[0] and now - self._last[1] < self.debounce_s:
             return []  # held or bounced key
         self._last = (k, now)
+        if self.stop_requested:
+            return self._stop_confirmation_key(k)
+        if k == "H":
+            if self.state in ("idle", "ready", "countdown", "recording"):
+                self.hide_ui = not self.hide_ui
+            return []
+        if k == "B":
+            if self.state in ("readiness", "idle", "ready"):
+                values = [self.child or "", str(self.age or ""), str(self.consent or "")]
+                self._new_form()
+                self.form = values
+                self.editing = True
+                self.message = "Edit the child details; Backspace erases, Enter continues."
+            else:
+                self.message = "Finish this try before editing child details."
+            return []
         if k == "Q":
             if self.state in ("recording", "confirm"):
                 self.message = "Finish this try first: Enter confirms, Backspace cancels."
@@ -143,14 +163,21 @@ class Controller:
 
     def _new_form(self):
         self.state, self.form, self.field = "setup", ["", "", ""], 0
+        self.editing = False
         self.child = self.age = self.consent = None
         self.video, self.paused, self.preset_task, self.preset_leg = False, False, None, None
         self.tries_saved = 0
+        self.stop_requested = False
+        self.hide_ui = False
         self.message = "Next child: type the child code, then Enter."
 
     def _setup_key(self, k: str) -> list[tuple]:
         if k == "ESC":
             return [("quit",)]
+        if k in ("CONSENT_1", "CONSENT_2", "CONSENT_3"):
+            self.form[2], self.field = k[-1], 2
+            self.message = "Consent selected from the signed form. Enter continues."
+            return []
         if k in ("FIELD_0", "FIELD_1", "FIELD_2"):
             target = int(k[-1])
             if target <= self.field or all(
@@ -208,6 +235,10 @@ class Controller:
         return None
 
     def _finish_setup(self) -> list[tuple]:
+        for i in range(len(self.form)):
+            if err := self._field_error(i):
+                self.field, self.message = i, err
+                return []
         self.child, self.age, self.consent = self.form[0], int(self.form[1]), int(self.form[2])
         self.state = "readiness"
         lo, hi = AGE_RANGE_MONTHS
@@ -277,11 +308,27 @@ class Controller:
 
     def _start(self, how: str) -> list[tuple]:
         self.state, self.manual = "recording", how == "manual"
-        if self.mode == "gesture":
-            self.message = "Recording. Cross your arms (X) or press Space to stop."
-        else:
-            self.message = "Recording." + (" Space stops." if self.manual else "")
+        self.stop_requested = False
+        self.message = self._recording_message()
         return [("start", how)]
+
+    def _recording_message(self) -> str:
+        if self.mode == "gesture":
+            return "Recording. Cross your arms (X) to stop; Space asks before stopping."
+        return "Recording. Space asks before stopping."
+
+    def _stop(self) -> list[tuple]:
+        self.stop_requested = False
+        self.state = "idle"
+        return [("stop",)]
+
+    def _stop_confirmation_key(self, k: str) -> list[tuple]:
+        if k == "Y":
+            return self._stop()
+        if k in ("N", "ESC"):
+            self.stop_requested = False
+            self.message = self._recording_message()
+        return []
 
     def _idle_key(self, k: str) -> list[tuple]:
         if self._preset(k):
@@ -316,9 +363,11 @@ class Controller:
         if self._preset(k):
             return []
         if k == "SPACE":
-            self.state = "idle"  # becomes "confirm" when the Runner hands over the guess
-            return [("stop",)]
+            self.stop_requested = True
+            self.message = "Stop recording? Y stops; N keeps recording."
+            return []
         if k == "BACKSPACE":
+            self.stop_requested = False
             self.state = "idle"
             self.message = "Try cancelled (not saved)."
             return [("cancel",)]
@@ -351,8 +400,7 @@ class Controller:
             return []
         if self.state == "recording":
             if event == "end" and not self.manual:
-                self.state = "idle"
-                return [("stop",)]
+                return self._stop()
             return []
         if self.paused:
             return []
@@ -376,8 +424,7 @@ class Controller:
             self.message = "Get ready. Backspace cancels."
             return [("countdown",)]
         if event == "cross" and self.state == "recording":
-            self.state = "idle"
-            return [("stop",)]
+            return self._stop()
         return []
 
     def countdown_done(self) -> list[tuple]:
@@ -387,6 +434,7 @@ class Controller:
 
     def set_guess(self, task: int, leg: str, confidence: float):
         """The Runner guessed the task and leg of the try that just stopped."""
+        self.stop_requested = False
         self.guess = (task, leg, confidence)
         self.choice_task = self.preset_task or task
         self.choice_leg = self.preset_leg or leg
@@ -395,7 +443,7 @@ class Controller:
 
     def saved(self, task: int, n: int):
         self.tries_saved += 1
-        self.message = f"Saved: task {task}, try {n}."
+        self.message = f"Saved: task {task}."
 
 
 class Runner:
@@ -445,6 +493,10 @@ class Runner:
         self.quit = False
         self.recorder = None  # live.video_writer.TryVideoRecorder of the current try
         self.video_error: str | None = None  # set for the rest of the try after a writer error
+        self._frame_log: deque[tuple[float, np.ndarray]] = deque()
+        self.bundle_videos: bool = False
+        self._bundle_queue: queue.Queue | None = None
+        self._bundle_thread: threading.Thread | None = None
 
     # ------------------------------------------------------------- per frame
     def fps(self) -> float:
@@ -458,9 +510,11 @@ class Runner:
         from live.quality import MAX_BODY_FRAC, check
 
         t, kp26, sc26, frame = item
-        if self.hist and t <= self.hist[-1][0]:  # the clock went back (a new clip): start over
+        last_t = self.hist[-1][0] if self.hist else (self.pre[-1][0] if self.pre else None)
+        if last_t is not None and t <= last_t:  # the clock went back (a new clip): start over
             self.hist.clear()
             self.pre.clear()
+            self._frame_log.clear()
             self.seg.reset()
             self.tracker.reset()
             if self.buf is not None:
@@ -476,6 +530,13 @@ class Runner:
             raw = np.zeros((26, 3), np.float32)
         self.last_points = child25 if found else None
         self.last_frame = frame
+        if frame is not None and self.ctrl.consent == 3:
+            self._frame_log.append((float(t), frame))
+        elif self.ctrl.consent != 3:
+            self._frame_log.clear()
+        keep_s = 90.0 if self.ctrl.state in ("recording", "confirm") else max(self.pre_roll_s, 2.0)
+        while self._frame_log and t - self._frame_log[0][0] > keep_s:
+            self._frame_log.popleft()
 
         self.hist.append((t, child25))
         while self.hist and t - self.hist[0][0] > READINESS_WINDOW_S:
@@ -495,7 +556,7 @@ class Runner:
                 max_body_frac=MAX_BODY_FRAC,
             )
         if self.buf is not None:
-            self.buf.append((t, child25, raw))
+            self.buf.append((t,) if getattr(self, "gesture_flow", False) else (t, child25, raw))
             self._offer_video(frame)
         if c.mode == "auto" and c.state in ("idle", "ready", "recording"):
             ev = self.seg.update(child25 if found else None, t)
@@ -517,6 +578,7 @@ class Runner:
             self.out_dir, child=code, age_months=age, video=False, consent_level=consent
         )
         self.hist.clear()
+        self._frame_log.clear()
         self.tracker.reset()  # new child: lock again at the start line
 
     def _do_video(self, on):
@@ -571,6 +633,55 @@ class Runner:
     def close(self):
         """Window closed or Q: an unconfirmed clip is discarded."""
         self._close_video(keep=False)
+        self._flush_bundles()
+
+    def _trim_frame_log(self) -> None:
+        if not self._frame_log:
+            return
+        latest_t = self._frame_log[-1][0]
+        keep_s = max(self.pre_roll_s, 2.0)
+        while self._frame_log and latest_t - self._frame_log[0][0] > keep_s:
+            self._frame_log.popleft()
+
+    def _run_bundle(self, path: Path, try_frames: list[np.ndarray], force_videos: bool) -> None:
+        try:
+            save_try_bundle(path, raw_frames=try_frames, force_videos=force_videos)
+        except Exception as e:
+            if not self.video_error:
+                self.video_error = f"Video not saved: {e}"
+
+    def _bundle_worker(self) -> None:
+        assert self._bundle_queue is not None
+        while True:
+            job = self._bundle_queue.get()
+            try:
+                if job is None:
+                    return
+                path, try_frames, force_videos = job
+                self._run_bundle(path, try_frames, force_videos)
+            finally:
+                self._bundle_queue.task_done()
+
+    def _enqueue_bundle(self, path: Path, try_frames: list[np.ndarray], force_videos: bool) -> None:
+        if self._bundle_queue is None:
+            self._bundle_queue = queue.Queue()
+        if self._bundle_thread is None or not self._bundle_thread.is_alive():
+            self._bundle_thread = threading.Thread(
+                target=self._bundle_worker, name="try-bundle-writer", daemon=True
+            )
+            self._bundle_thread.start()
+        self._bundle_queue.put((path, try_frames, force_videos))
+
+    def _flush_bundles(self, timeout: float = 10.0) -> None:
+        thread = self._bundle_thread
+        q = self._bundle_queue
+        if thread is None or q is None:
+            return
+        if thread.is_alive():
+            q.put(None)
+            thread.join(timeout)
+        self._bundle_thread = None
+        self._bundle_queue = None
 
     def _do_ready_ok(self):
         self.seg.reset()
@@ -580,18 +691,24 @@ class Runner:
         self.seg.reset()
 
     def _do_start(self, how):
-        self.buf = list(self.pre)  # keep the pre-roll before the start (points only, no video)
+        if getattr(self, "gesture_flow", False):
+            self.buf = [(b[0],) for b in self.pre]
+        else:
+            self.buf = list(self.pre)  # keep the pre-roll before the start (points only, no video)
         self.pending = None
         self._start_video()
 
     def _do_cancel(self):
+        self.ctrl.stop_requested = False
         self.buf, self.pending = None, None
         self._close_video(keep=False)
+        self._trim_frame_log()
         self.seg.reset()
 
     def _do_stop(self):
         from model.task_classifier import predict_task
 
+        self.ctrl.stop_requested = False
         buf, self.buf = self.buf or [], None
         if len(buf) < 2:
             self.ctrl.state = "idle"
@@ -628,7 +745,25 @@ class Runner:
         # clip was really written, and the JSON names the clip.
         video_path = self._close_video(keep=True)
         self._write_try(p, task, leg, corrected, video_path)
+        self._trim_frame_log()
         self.seg.reset()
+
+    def _extract_try_frames(self, tr: Try) -> list[np.ndarray]:
+        """Align logged raw camera frames 1-to-1 with tr.t using tr.meta['t0_stream_s']."""
+        if not self._frame_log:
+            return []
+        t0 = float(tr.meta.get("t0_stream_s", 0.0))
+        target_ts = t0 + tr.t
+        lo, hi = float(target_ts[0]) - 0.1, float(target_ts[-1]) + 0.1
+        candidates = [(ft, f) for ft, f in self._frame_log if lo <= ft <= hi]
+        if not candidates:
+            return []
+        cand_t = np.array([ft for ft, _ in candidates], dtype=np.float64)
+        idx = np.clip(np.searchsorted(cand_t, target_ts), 0, len(candidates) - 1)
+        prev = np.maximum(idx - 1, 0)
+        use_prev = np.abs(cand_t[prev] - target_ts) <= np.abs(cand_t[idx] - target_ts)
+        chosen = np.where(use_prev, prev, idx)
+        return [candidates[int(i)][1] for i in chosen]
 
     def _write_try(self, p: dict, task, leg, corrected, video_path) -> Path | None:
         """Score one try (p = {"tr", "raw26", "guess"}) and save it with Session.save_try.
@@ -668,6 +803,14 @@ class Runner:
             )
         finally:
             self.session.video = v_flag  # V stays as the operator set it
+        try_frames = self._extract_try_frames(tr)
+        force_videos = self.bundle_videos or (
+            self.session.consent_level == 2 and self.last_frame is not None
+        )
+        if self.bundle_videos:
+            self._enqueue_bundle(path, try_frames, force_videos)
+        else:
+            self._run_bundle(path, try_frames, force_videos)
         self.saved.append(path)
         self.ctrl.saved(task, self.session._counts[task])  # never the score (testing mode)
         if video_path is not None:
@@ -698,7 +841,7 @@ def status_lines(c: Controller) -> list[str]:
         lines.append(c.message)
     lines.append(
         "keys: 1/2/3 task  L/R leg  Space start/stop  Enter confirm  Backspace cancel  "
-        "N next child  V video  Q quit"
+        "B back/edit child  N next child  V video  Q quit"
     )
     return lines
 
@@ -706,7 +849,7 @@ def status_lines(c: Controller) -> list[str]:
 def big_lines(c: Controller) -> list[str]:
     """Text in the middle of the picture (setup form, readiness problems, the guess)."""
     if c.state == "setup":
-        out = ["New child"]
+        out = ["Edit child" if c.editing else "New child"]
         for i, name in enumerate(FIELDS):
             cursor = "_" if i == c.field else ""
             out.append(f"{'>' if i == c.field else ' '} {name}: {c.form[i]}{cursor}")
@@ -785,7 +928,7 @@ class PoseWorker:
     (which answers instantly) at the speed of its own time stamps.
     """
 
-    def __init__(self, stream, paced: bool = False, max_items: int = 256):
+    def __init__(self, stream, paced: bool = False, max_items: int = 8):
         self.stream, self.paced = stream, paced
         self.items: queue.Queue = queue.Queue(maxsize=max_items)
         self.error: Exception | None = None
@@ -845,11 +988,12 @@ def run_gui(stream, out_dir, mode="auto", view="stick", frame_size=(1280, 720), 
     from app.screen import run_window
 
     runner = Runner(out_dir, mode=mode, frame_size=frame_size, source=source)
+    runner.bundle_videos = True
     return run_window(runner, stream, lambda r: draw_screen(r, view), paced=source == "fake")
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Testing-day window (screening aid, not a diagnosis)")
+    ap = argparse.ArgumentParser(description="Testing-day window")
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--fake", action="store_true", help="fake tries in a loop")
     src.add_argument("--video", type=Path, help="a recorded clip (needs rtmlib)")
@@ -873,7 +1017,7 @@ def main(argv=None) -> int:
         default="balanced",
         help="rtmlib model size; the plan uses balanced, lightweight is faster on a CPU",
     )
-    ap.add_argument("--out", type=Path, default=Path("runs") / date.today().isoformat())
+    ap.add_argument("--out", type=Path, default=DEFAULT_OUT_DIR)
     ap.add_argument(
         "--show-score",
         action="store_true",
