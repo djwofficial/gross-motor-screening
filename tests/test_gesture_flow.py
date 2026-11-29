@@ -116,6 +116,50 @@ def fake_predict(points, t):
     return 1, "R", 0.9
 
 
+def test_live_jump_panel_requires_airborne_evidence(tmp_path):
+    r = DemoRunner(tmp_path, mode="gesture")
+    to_idle(r)
+    r.press("SPACE", 20.0)
+    stand = _stand()
+    torso = np.linalg.norm(stand[b.NECK, :2] - stand[b.MID_HIP, :2])
+    crouch = np.repeat(stand[None], 2 * int(FPS), axis=0)
+    ramp = np.clip(np.arange(len(crouch)) / (0.4 * FPS), 0, 1)
+    for idx in (b.NOSE, b.NECK, b.MID_HIP, b.L_HIP, b.R_HIP, b.L_SHOULDER, b.R_SHOULDER):
+        crouch[:, idx, 1] += 0.45 * torso * ramp
+
+    for i, item in enumerate(Script().hold(stand, 1.5).add(crouch).items()):
+        r.feed(item)
+        if i % 3 == 0:
+            assert "STANDING LONG JUMP" not in screen._render_at(r, "camera", True, item[0]).texts
+    assert "IDLE" in screen._render_at(r, "camera", True, 4.0).texts
+    assert not r.presentation_results
+
+    stream = make_fake_try(3, seconds=4.0, idle_before=1.0, idle_after=2.0)
+    jump_seen = False
+    for i, (t, kp, conf, frame) in enumerate(Script().add(stream.points).items()):
+        r.feed((4.0 + t, kp, conf, frame))
+        if i % 3 == 0:
+            jump_seen |= "STANDING LONG JUMP" in screen._render_at(r, "camera", True, 4.0 + t).texts
+    assert jump_seen
+    assert [result["task"] for result in r.presentation_results] == [3]
+    assert screen._task_content(r, True)[0] == "idle"
+
+
+def test_gesture_captures_quick_jump_before_ready_timer(tmp_path):
+    r = DemoRunner(tmp_path, mode="gesture")
+    to_idle(r)
+    r.press("SPACE", 20.0)
+    fake = make_fake_try(3, seconds=4.0, idle_after=2.0)
+    # Keep only the last 0.3 seconds of the synthetic pose before take-off.
+    script = Script().add(fake.points[fake.t >= 0.7])
+    for item in script.items():
+        r.feed(item)
+    assert [result["task"] for result in r.presentation_results] == [3]
+    r.press("SPACE", 30.0)
+    r.press("Y", 31.0)
+    assert len(r.saved) == 1
+
+
 @pytest.fixture
 def guess(monkeypatch):
     monkeypatch.setattr(tc, "predict_task", fake_predict)
@@ -324,3 +368,69 @@ def test_palm_on_the_readiness_screen_starts_the_countdown(tmp_path, guess):
         if not states or states[-1] != r.ctrl.state:
             states.append(r.ctrl.state)
     assert states == ["readiness", "countdown", "recording"]
+
+
+def test_gesture_done_clue_keeps_short_bad_attempts_and_pinned_zero_hops(tmp_path, monkeypatch):
+    r = DemoRunner(tmp_path, mode="gesture")
+    to_idle(r)
+    t1 = make_fake_try(1, "R", seconds=2.0)
+    # 1 hop in Task 2 passes DONE_CLUE[2] == 1.0 in auto-detect mode.
+    hop_one, _ = hop_points(seconds=0.5, lead_s=0.3)
+    bout_one_hop = type(
+        "B",
+        (),
+        {
+            "t": np.arange(len(hop_one), dtype=np.float64) / FPS,
+            "points": hop_one.astype(np.float32),
+            "raw26": np.zeros((len(hop_one), 26, 3), np.float32),
+            "duration_s": float((len(hop_one) - 1) / FPS),
+        },
+    )()
+    monkeypatch.setattr(tc, "predict_task", lambda _p, _t: (2, "R", 0.9))
+    res_auto = r._judge(bout_one_hop)
+    assert res_auto is not None and res_auto["task"] == 2 and res_auto["clues"]["hops"] == 1.0
+    assert res_auto["score"] == 0
+
+    # Zero-hop attempt is ignored when unpinned, but kept and scored Bad (0) when task 2 is pinned.
+    stand_bout = type(
+        "B",
+        (),
+        {
+            "t": t1.t,
+            "points": t1.points,
+            "raw26": np.zeros((len(t1.t), 26, 3), np.float32),
+            "duration_s": float(t1.duration),
+        },
+    )()
+    assert r._judge(stand_bout) is None
+    r.ctrl.preset_task = 2
+    res_pinned = r._judge(stand_bout)
+    assert res_pinned is not None and res_pinned["task"] == 2 and res_pinned["clues"]["hops"] == 0.0
+    assert res_pinned["score"] == 0
+
+    # Pinned, but both feet stayed down the whole bout (walking back / standing): not saved.
+    still = np.repeat(_stand()[None], 60, axis=0)
+    still_bout = type(
+        "B",
+        (),
+        {
+            "t": np.arange(60, dtype=np.float64) / FPS,
+            "points": still,
+            "raw26": np.zeros((60, 26, 3), np.float32),
+            "duration_s": 59 / FPS,
+        },
+    )()
+    for pinned in (1, 2, 3):
+        r.ctrl.preset_task = pinned
+        assert r._judge(still_bout) is None, pinned
+
+    # Unpinned bout with low task-classifier confidence (< 0.50) is rejected as ambiguous,
+    # while >= 0.50 or a pinned task is kept.
+    r.ctrl.preset_task = None
+    monkeypatch.setattr(tc, "predict_task", lambda _p, _t: (2, "R", 0.42))
+    assert r._judge(bout_one_hop) is None
+    monkeypatch.setattr(tc, "predict_task", lambda _p, _t: (2, "R", 0.51))
+    assert r._judge(bout_one_hop) is not None
+    r.ctrl.preset_task = 2
+    monkeypatch.setattr(tc, "predict_task", lambda _p, _t: (2, "R", 0.42))
+    assert r._judge(bout_one_hop) is not None

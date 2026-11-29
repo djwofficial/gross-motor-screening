@@ -46,19 +46,46 @@ from pathlib import Path
 import numpy as np
 
 from app.session import DEFAULT_OUT_DIR
-from app.ui import Runner
+from app.ui import Runner, _TryUI
 
 LIVE_EVERY_S = 0.5  # re-score the try so far this often
 LIVE_MIN_S = 1.0  # need at least this much of the try before a live score
 PREVIEW_WINDOW_S = 3.5
 AUTO_ACCEPT = 0.8  # group B out-of-fold: conf >= 0.8 covers 71% of tries at 95.6% accuracy (Marty, 2026-11-25)
+GESTURE_TASK_MIN_CONF = (
+    0.5  # unpinned gesture bouts need a majority task vote (25/25 right team clips >= 0.51)
+)
 COUNTDOWN_S = 3.0  # gesture mode: 3-2-1 before the recording starts
 INTERMEZZO_S = 2.5  # how long the card of a finished attempt stays
 SUMMARY_S = 6.0  # how long the list of saved tries stays after a recording
 PREVIEW_KEEP = 3  # attempts listed while not recording
-# An attempt counts as the task only if its main clue reached this (GUESS, Daryn 2026-11-25; e.g.
-# walking back to the start line is not a task). Tune on the live demo.
-DONE_CLUE = {1: ("one_foot_s", 1.0), 2: ("hops", 2.0), 3: ("air_s", 0.0)}
+# An attempt counts as the task only if its main clue reached this (auto-detect only; bypassed when
+# the operator pins a task with 1/2/3). Cross-checked on Group B (runs/clue_table.csv): 0.4 s for
+# task 1 lifts Bad coverage 55.5% -> 79.1%; 1 hop for task 2 lifts Bad coverage 22.8% -> 51.9%.
+DONE_CLUE = {1: ("one_foot_s", 0.4), 2: ("hops", 1.0), 3: ("air_s", 0.0)}
+_LIFTED = {"steady", "wobble", "hop", "pause"}  # features.clues one-foot states (tasks 1 and 2)
+
+
+def _attempt_seen(task: int, tr, main_clue: float) -> bool:
+    """With a pinned task, keep an attempt that scored 0 on its main clue only if it still looks
+    like the task: a foot lifted >= LIFT_PEAK (tasks 1, 2) or a take-off (task 3). A bout with
+    both feet down the whole time (walking back, standing) is not an attempt."""
+    if task == 3:
+        return main_clue > 0.0
+    from features.clues import timeline
+
+    return any(e["state"] in _LIFTED for e in timeline(task, tr.points, tr.t))
+
+
+def _result_probabilities(task, clues, confidence):
+    if confidence is None or confidence <= 0:
+        return None
+    from model.predict import predict_proba
+
+    try:
+        return predict_proba(task, clues)
+    except (KeyError, ValueError):
+        return None
 
 
 class DemoRunner(Runner):
@@ -69,6 +96,8 @@ class DemoRunner(Runner):
     that can hold several tasks (module docstring).
     hand: a live.gesture.HandChecker for the open-palm check, or None (a raised hand is enough).
     """
+
+    show_score = True
 
     def __init__(self, *args, hand=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -101,6 +130,7 @@ class DemoRunner(Runner):
         self.presentation_results: list[dict] = []
 
     def _reset_presentation(self) -> None:
+        self._flush_ui_tries()
         self.presentation_id += 1
         self.presentation_results.clear()
 
@@ -169,8 +199,13 @@ class DemoRunner(Runner):
             return None
         key, least = DONE_CLUE[task]
         value = float(clues.get(key, 0.0))
-        if value < least or (least == 0.0 and value <= 0.0):
-            return None
+        if c.preset_task is None:
+            if g_conf < GESTURE_TASK_MIN_CONF:
+                return None
+            if value < least or (least == 0.0 and value <= 0.0):
+                return None
+        elif not _attempt_seen(task, tr, value):
+            return None  # pinned, but nothing task-like happened (e.g. walking back)
         if task == 1:
             headline = f"{value:.1f} s on one leg"
         elif task == 2:
@@ -184,6 +219,7 @@ class DemoRunner(Runner):
             "pinned": c.preset_task is not None,
             "score": int(score),
             "confidence": float(conf),
+            "proba": _result_probabilities(task, clues, conf),
             "check": conf < CHECK_BY_TEACHER_BELOW,
             "reasons": reasons,
             "clues": clues,
@@ -196,17 +232,17 @@ class DemoRunner(Runner):
         r = self._judge(bout)
         if r is None:
             return
+        key = len(self.presentation_results)
+        r["presentation_key"] = key
         r["recorded"] = recorded
         if recorded:
             self.rec_bouts.append(r)
+            if self.ctrl.consent == 3:
+                start, end = bout.frames[0][0], bout.frames[-1][0]
+                self._ui_tries[key] = _TryUI(self._ui_between(start, end))
         else:
             self.preview_bouts.append(r)
-        self.presentation_results.append(
-            {
-                **{key: value for key, value in r.items() if key != "bout"},
-                "presentation_key": len(self.presentation_results),
-            }
-        )
+        self.presentation_results.append({k: v for k, v in r.items() if k != "bout"})
         self.intermezzo = {**r, "since": self.now, "until": self.now + INTERMEZZO_S}
         self.summary = None
         self.live = self.detect = None
@@ -233,15 +269,22 @@ class DemoRunner(Runner):
         pts = np.stack([f[1] for f in frames]).astype(np.float32)
         tr = Try(points=pts, t=t - t[0], meta={})
         try:
+            detected = None
             if c.preset_task is not None:
-                task, self.detect = c.preset_task, None
+                task = c.preset_task
                 leg = c.preset_leg or support_leg_from_norm(normalize(tr.points))
             else:
                 g_task, g_leg, g_conf = predict_task(tr.points, tr.t)
-                self.detect = {"task": g_task, "leg": g_leg, "confidence": float(g_conf)}
+                detected = {"task": g_task, "leg": g_leg, "confidence": float(g_conf)}
                 task = g_task
                 leg = c.preset_leg or g_leg
             clues, score, conf, reasons = score_try(tr, task)
+            # The task classifier can guess jump from a crouch. Use the same airborne
+            # evidence as the finished attempt before showing a live jump or its score.
+            if task == 3 and not clues.get("air_s", 0.0) > 0.0:
+                self.live = self.detect = None
+                return
+            self.detect = detected
             self.live = {
                 "score": score,
                 "confidence": conf,
@@ -251,6 +294,7 @@ class DemoRunner(Runner):
                 "proba": predict_proba(task, clues),  # the evaluation bar (app.screen)
             }
         except ValueError as e:  # e.g. no torso found yet
+            self.detect = None
             self.live = {"error": f"no live score yet: {e}"}
 
     def _do_countdown(self):
@@ -297,7 +341,8 @@ class DemoRunner(Runner):
                 "attempts_in_recording": len(results),
             }
             tr = Try(points=bout.points, t=t - t[0], meta=meta)
-            p = {"tr": tr, "raw26": bout.raw26, "guess": r["guess"]}
+            key = r["presentation_key"]
+            p = {"tr": tr, "raw26": bout.raw26, "guess": r["guess"], "ui_key": key}
             gt, gl, _gc = r["guess"]
             task, leg = r["task"], r["leg"]
             corrected = task != gt or (task != 3 and leg != gl)
@@ -305,7 +350,7 @@ class DemoRunner(Runner):
             if path is None:
                 continue
             r["saved_path"] = str(path)
-            self.presentation_results[k]["saved_path"] = str(path)
+            self.presentation_results[key]["saved_path"] = str(path)
             try:
                 d = json.loads(Path(path).read_text(encoding="utf-8"))
             except (OSError, ValueError):
@@ -481,6 +526,9 @@ class DemoRunner(Runner):
 
     def _do_save(self, task, leg, corrected):
         n_before = len(self.saved)
+        key = len(self.presentation_results)
+        if self.pending is not None and self.capture_result_ui:
+            self.pending["ui_key"] = key
         super()._do_save(task, leg, corrected)
         self.live = None
         if len(self.saved) > n_before:
@@ -490,11 +538,13 @@ class DemoRunner(Runner):
                 return
             self.result = {
                 "saved_path": str(self.saved[-1]),
+                "presentation_key": key,
                 "try": int(d.get("try") or len(self.saved)),
                 "task": task,
                 "leg": leg,
                 "score": d.get("score"),
                 "confidence": float(d.get("confidence") or 0.0),
+                "proba": _result_probabilities(task, d.get("clues", {}), d.get("confidence")),
                 "check": bool(d.get("check_by_teacher")),
                 "reasons": d.get("reasons", ""),
                 "clues": d.get("clues", {}),
@@ -532,6 +582,7 @@ def run_demo(
         hand = HandChecker(device=device)
     runner = DemoRunner(out_dir, mode=mode, frame_size=frame_size, source=source, hand=hand)
     runner.bundle_videos = True
+    runner.capture_result_ui = True
     return run_window(runner, stream, lambda r: draw_demo(r, view), paced=source == "fake")
 
 

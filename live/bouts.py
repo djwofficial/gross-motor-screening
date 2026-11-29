@@ -14,6 +14,9 @@ that goes straight into hopping, without putting the foot down, is cut at the fi
     sp.current()                                   # frames of the bout so far, or None
     sp.flush(until_t)                              # close the open bout when the recording stops
 
+A quick two-foot take-off can start a candidate before the full ready pause. Task scoring
+still needs airborne evidence to accept it as a jump.
+
 A frame is (t, points25 float32 (25, 3), raw26 float32 (26, 3)); points are unmirrored pixels.
 Units inside: seconds and torso lengths (Segmenter, timeline). Thresholds are GUESSES (2026-11-25).
 """
@@ -25,6 +28,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from common import body25 as b
 from live.segment import Segmenter
 
 READY_STILL_S = 0.6  # guess: still this long before a bout can start (Segmenter default 1.0)
@@ -89,6 +93,7 @@ class BoutSegmenter(Segmenter):
     def reset(self):
         super().reset()
         self.calm_since: float | None = None
+        self.ground: tuple[float, np.ndarray] | None = None
 
     def update(self, points, t: float) -> str:
         f = self._features(points)
@@ -110,6 +115,7 @@ class BoutSegmenter(Segmenter):
         feet = self._feet_down(shape)
         if speed <= self.p["still_speed"] and feet:
             self.calm_since = t if self.calm_since is None else self.calm_since
+            self.ground = (t, points[[b.L_ANKLE, b.R_ANKLE], 1])
         else:
             self.calm_since = None
         calm_for = 0.0 if self.calm_since is None else t - self.calm_since
@@ -126,6 +132,15 @@ class BoutSegmenter(Segmenter):
                 return "start"
         if calm_for >= self.p["ready_still_s"]:
             self.state, self.rest = "ready", shape.copy()
+        elif self.ground is not None and speed > self.p["move_speed"]:
+            ground_t, ground_y = self.ground
+            dt = t - ground_t
+            ankle_y = points[[b.L_ANKLE, b.R_ANKLE], 1]
+            if 0 < dt <= self.p["window_s"] and np.all(
+                (ground_y - ankle_y) / self.torso > self.p["move_speed"] * dt
+            ):
+                self.state = "recording"
+                return "start"
         return self.state
 
 

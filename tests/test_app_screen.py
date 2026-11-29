@@ -1,5 +1,6 @@
 """app/screen.py (owner Daryn): the one window picture, its buttons and the shared window loop."""
 
+import cv2
 import numpy as np
 
 from app import screen
@@ -71,6 +72,33 @@ def test_buttons_fit_in_the_bar_and_do_not_overlap(tmp_path):
     for a, b in zip(btns, btns[1:], strict=False):
         assert a.x + a.w <= b.x, (a.label, b.label)
     assert screen.hit(btns, 0, 0) is None
+
+
+def test_top_left_close_uses_quit_and_leaves_an_open_try_alone(tmp_path):
+    x, y = screen.VX + screen.PAD + 17, screen.VY + 26
+
+    def click_close(r):
+        queued = []
+        mouse = screen._mouse_handler(r, queued, cv2)
+        for event in (cv2.EVENT_LBUTTONDOWN, cv2.EVENT_LBUTTONUP):
+            mouse(event, x, y, 0, None)
+        for key in queued:
+            r.press(key, 30.0)
+
+    setup = Runner(tmp_path, mode="manual")
+    assert "×" in screen.render(setup).texts
+    click_close(setup)
+    assert setup.quit
+
+    active = Runner(tmp_path, mode="manual")
+    to_idle(active, Clock())
+    active.press("SPACE", 20.0)
+    assert "×" not in screen.render(active).texts
+    click_close(active)
+    assert not active.quit and active.ctrl.state == "recording"
+    active.press("BACKSPACE", 25.0)
+    click_close(active)
+    assert active.quit
 
 
 def test_no_video_button_without_consent_level_3(tmp_path):

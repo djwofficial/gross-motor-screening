@@ -1,5 +1,6 @@
 """Presentation timing, measured statistics, and startup; synthetic poses only."""
 
+import csv
 from types import SimpleNamespace
 
 import cv2
@@ -8,6 +9,7 @@ import pytest
 
 from app import screen, ui
 from app.demo import DemoRunner
+from app.session import save_try_bundle
 from common.format import make_fake_try
 from live.pose import FakePoseStream
 
@@ -38,7 +40,10 @@ def result(task=1, score=2, check=False):
         "task": task,
         "score": score,
         "check": check,
-        "confidence": 0.88,
+        "confidence": 0.5496 if check else 0.88,
+        "proba": (0.138, 0.3124, 0.5496)
+        if check
+        else tuple(0.88 if i == score else 0.06 for i in range(3)),
         "task_confidence": 0.99,
         "duration_s": 6.0,
         "clues": clues,
@@ -58,25 +63,25 @@ def shown(runner):
         (0, False, ["BAD"]),
         (1, False, ["GOOD"]),
         (2, False, ["PERFECT"]),
-        (2, True, ["CHECK", "BY", "TEACHER"]),
+        (2, True, ["PERFECT"]),
     ],
 )
-def test_verdict_fills_card_then_disappears_before_measured_stats(scene, score, check, words):
+def test_verdict_stays_visible_above_measured_stats(scene, score, check, words):
     runner, now = scene
     runner.presentation_results.append(result(score=score, check=check))
     shown(runner)
     now[0] += 1.0
     hero = shown(runner)
     assert set(words) <= set(hero)
-    assert "MODEL CONFIDENCE" not in hero
+    assert "ONE-LEG TIME" not in hero
+    assert ("! = Check by teacher" in hero) == check
     now[0] += 1.2
     stats = shown(runner)
-    assert not any(word in stats for word in words)
+    assert set(words) <= set(stats)
     assert {
         "ONE-LEG TIME",
         "3.2 s",
-        "MODEL CONFIDENCE",
-        "88%",
+        "Confidence rate  54,96%  !" if check else "Confidence rate  88,00%",
         "WOBBLE",
         "Observed · 0.4 s",
         "TOUCH-DOWNS",
@@ -109,9 +114,82 @@ def test_missing_wobble_is_unavailable_and_zero_is_not_observed(scene):
     row["clues"].pop("wobble_s")
     runner.presentation_results.append(row)
     stats = screen._result_stats(row)
-    assert stats[2].text() == "Not available"
+    assert stats[1].text() == "Not available"
     row["clues"]["wobble_s"] = 0.0
-    assert screen._result_stats(row)[2].text() == "Not observed · 0.0 s"
+    assert screen._result_stats(row)[1].text() == "Not observed · 0.0 s"
+
+
+@pytest.mark.parametrize(
+    "confidence,percent,check,score_text",
+    [
+        (0.5496, "54,96%", True, "2 Perfect"),
+        (0.55, "55,00%", False, "2 Perfect"),
+        (0.54999, "<55,00%", True, "2 Perfect"),
+        (0.0, "", True, "Model unavailable"),
+    ],
+)
+def test_demo_prediction_and_review_agree_in_gui_and_export(
+    scene, confidence, percent, check, score_text
+):
+    runner, now = scene
+    row = result(check=check)
+    row["confidence"] = confidence
+    row["proba"] = (
+        ((1 - confidence) / 2, (1 - confidence) / 2, confidence) if confidence else (0, 0, 0)
+    )
+    runner.presentation_results.append(row)
+    shown(runner)
+    now[0] += 2.2
+    texts = shown(runner)
+    review = check and bool(confidence)
+    warning = "  !" if review else ""
+    if percent:
+        assert {
+            "PERFECT",
+            "Confidence rate  " + percent + warning,
+            "Perfect",
+            "Good",
+            "Bad",
+        } <= set(texts)
+    else:
+        assert "MODEL UNAVAILABLE" in texts and "Perfect" not in texts
+    assert ("! = Check by teacher" in texts) == review
+    now[0] += screen.BOX_SHOW_S
+    history = shown(runner)
+    if percent:
+        assert percent + warning in history
+    assert ("! = Check by teacher" in history) == review
+    runner.summary = {"rows": [row]}
+    shown(runner)
+    now[0] += 0.5
+    summary = shown(runner)
+    if percent:
+        assert "Confidence rate  " + percent + warning in summary
+    assert ("! = Check by teacher" in summary) == review
+
+    path = runner.session.save_try(
+        make_fake_try(1),
+        task=1,
+        leg="R",
+        guessed_task=1,
+        guessed_leg="R",
+        task_confidence=0.99,
+        corrected=False,
+        score=2 if confidence else 1,
+        confidence=confidence,
+        clues={},
+        reasons="Synthetic",
+    )
+    with runner.session.log_path.open(newline="") as f:
+        (entry,) = list(csv.DictReader(f))
+    assert entry["score"] == ("2" if confidence else "")
+    assert float(entry["confidence"]) == confidence
+    assert entry["check_by_teacher"] == str(int(check))
+    bundle = save_try_bundle(path, show_score=True)
+    report = bundle.summary_file.read_text()
+    assert f"Score           : {score_text}" in report
+    assert f"Confidence      : {percent or 'Not available'}" in report
+    assert f"Check by teacher: {'yes' if check else 'no'}" in report
 
 
 def test_cards_queue_and_use_wall_time_even_when_stream_time_jumps(scene):
@@ -129,7 +207,7 @@ def test_cards_queue_and_use_wall_time_even_when_stream_time_jumps(scene):
     assert "HOPS" in shown(runner)
     now[0] = 108.2
     texts = shown(runner)
-    assert {"T1 STAND", "T2 HOP", "3.2 s", "6.0 s", "88%"} <= set(texts)
+    assert {"T1 STAND", "T2 HOP", "3.2 s", "6.0 s", "88,00%"} <= set(texts)
     before = screen.render(runner, "camera", show_score=True).img
     after = screen.render(runner, "camera", show_score=True).img
     assert np.array_equal(before, after)

@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 
 MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
-CHECK_BY_TEACHER_BELOW = 0.6
+CHECK_BY_TEACHER_BELOW = 0.55  # group B OOF sweep: cuts T1 check rate 40.6% -> 27.6% at ~same scored acc (72.1% -> 71.8%)
 
 
 @lru_cache(maxsize=None)

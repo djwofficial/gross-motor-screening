@@ -44,11 +44,19 @@ import sys
 import threading
 import time
 from collections import deque
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 
-from app.session import AGE_RANGE_MONTHS, DEFAULT_OUT_DIR, Session, age_in_range, save_try_bundle
+from app.session import (
+    AGE_RANGE_MONTHS,
+    DEFAULT_OUT_DIR,
+    UI_VIDEO_FPS,
+    Session,
+    age_in_range,
+    save_try_bundle,
+)
 from common.body25 import TASKS
 from common.format import Try
 
@@ -56,6 +64,27 @@ STATES = ("setup", "readiness", "idle", "ready", "countdown", "recording", "conf
 DEBOUNCE_S = 0.35  # the same key again within this time is ignored (no double saves)
 READINESS_WINDOW_S = 1.5  # points used for the readiness check
 FIELDS = ("child code", "age in months", "consent level (1/2/3)")
+
+_UIFrame = tuple[float, bytes]
+
+
+@dataclass
+class _TryUI:
+    movement: list[_UIFrame]
+    card: list[_UIFrame] = field(default_factory=list)
+    landed: bool = False
+    bundle: tuple[Path, list[np.ndarray], bool] | None = None
+
+    def frames(self) -> list[_UIFrame]:
+        if not self.movement or not self.card:
+            return self.movement
+        # Skip any wait for this card to move to the front of the live queue.
+        end = self.movement[-1][0]
+        tail = [(t, image) for t, image in self.card if t > end]
+        if not tail:
+            return self.movement
+        offset = tail[0][0] - end - 1.0 / UI_VIDEO_FPS
+        return self.movement + [(t - offset, image) for t, image in tail]
 
 
 def key_name(code: int) -> str | None:
@@ -453,6 +482,8 @@ class Runner:
     press(key) per key.
     """
 
+    show_score = False
+
     def __init__(
         self,
         out_dir,
@@ -494,6 +525,9 @@ class Runner:
         self.recorder = None  # live.video_writer.TryVideoRecorder of the current try
         self.video_error: str | None = None  # set for the rest of the try after a writer error
         self._frame_log: deque[tuple[float, np.ndarray]] = deque()
+        self._ui_frame_log: deque[tuple[float, float, bytes]] = deque()
+        self._ui_tries: dict[int, _TryUI] = {}
+        self.capture_result_ui = False  # enabled by the demo window loop
         self.bundle_videos: bool = False
         self._bundle_queue: queue.Queue | None = None
         self._bundle_thread: threading.Thread | None = None
@@ -515,6 +549,7 @@ class Runner:
             self.hist.clear()
             self.pre.clear()
             self._frame_log.clear()
+            self._ui_frame_log.clear()
             self.seg.reset()
             self.tracker.reset()
             if self.buf is not None:
@@ -563,7 +598,94 @@ class Runner:
             self._apply(c.segment(ev))
 
     def press(self, k: str | None, now: float | None = None) -> None:
+        previous_state = self.ctrl.state
         self._apply(self.ctrl.key(k, now))
+        if previous_state != "setup" and self.ctrl.state == "setup":
+            self._flush_ui_tries()
+            self._ui_frame_log.clear()
+
+    def capture_ui(
+        self,
+        picture,
+        now: float,
+        *,
+        card: int | None = None,
+        sidebar: int | None = None,
+        landed: tuple[int, ...] = (),
+    ) -> None:
+        """Remember the displayed composite, only for camera-permitted consent.
+
+        JPEG snapshots bound the memory cost of full-size window pictures. Stream time
+        selects the task segment; wall time preserves the displayed animation's pace.
+        """
+        try:
+            data = self._record_ui_frame(picture, now, force=sidebar is not None)
+            if data is not None:
+                for key in {card, sidebar}:
+                    clip = self._ui_tries.get(key) if key is not None else None
+                    if clip is not None and not clip.landed and clip.movement:
+                        clip.card.append((now, data))
+        finally:
+            for key in landed:
+                clip = self._ui_tries.get(key)
+                if clip is not None:
+                    clip.landed = True
+                    if clip.bundle is not None:
+                        self._publish_ui_try(key, clip)
+
+    def _record_ui_frame(self, picture, now: float, *, force: bool) -> bytes | None:
+        if self.ctrl.consent != 3:
+            self._ui_frame_log.clear()
+            return None
+        if not self.pre or self.ctrl.state == "setup" or not isinstance(picture, np.ndarray):
+            return None
+        if self._ui_frame_log and now < self._ui_frame_log[-1][1]:
+            self._ui_frame_log.clear()
+        if self._ui_frame_log:
+            delta = now - self._ui_frame_log[-1][1]
+            if delta <= 0 or (not force and delta < 1.0 / UI_VIDEO_FPS):
+                return None
+        import cv2
+
+        try:
+            ok, encoded = cv2.imencode(".jpg", picture, [cv2.IMWRITE_JPEG_QUALITY, 90])
+        except cv2.error as exc:
+            self.video_error = f"UI video not saved: {exc}"
+            return None
+        if not ok:
+            self.video_error = "UI video not saved: frame encoding failed."
+            return None
+        data = encoded.tobytes()
+        self._ui_frame_log.append((self.pre[-1][0], now, data))
+        if self.ctrl.state not in ("recording", "confirm"):
+            keep_s = max(self.pre_roll_s, 2.0)
+        elif getattr(self, "gesture_flow", False):
+            keep_s = self.splitter.max_bout_s + self.pre_roll_s
+        else:
+            keep_s = 90.0
+        while self._ui_frame_log and now - self._ui_frame_log[0][1] > keep_s:
+            self._ui_frame_log.popleft()
+        return data
+
+    def _extract_ui_frames(self, tr: Try) -> list[_UIFrame]:
+        t0 = float(tr.meta.get("t0_stream_s", 0.0))
+        return self._ui_between(t0, t0 + float(tr.t[-1]))
+
+    def _ui_between(self, start: float, end: float) -> list[_UIFrame]:
+        return [
+            (wall, encoded)
+            for stream, wall, encoded in self._ui_frame_log
+            if start - 1e-6 <= stream <= end + 1e-6
+        ]
+
+    def _publish_ui_try(self, key: int, clip: _TryUI) -> None:
+        del self._ui_tries[key]
+        if clip.bundle is not None:
+            self._dispatch_bundle(*clip.bundle, clip.frames())
+
+    def _flush_ui_tries(self) -> None:
+        for key, clip in list(self._ui_tries.items()):
+            self._publish_ui_try(key, clip)
 
     # ------------------------------------------------------------- actions
     def _apply(self, actions: list[tuple]) -> None:
@@ -574,11 +696,14 @@ class Runner:
         self.quit = True
 
     def _do_child(self, code, age, consent):
+        self._flush_ui_tries()
         self.session = Session(
             self.out_dir, child=code, age_months=age, video=False, consent_level=consent
         )
+        self.session.export_predictions = self.show_score
         self.hist.clear()
         self._frame_log.clear()
+        self._ui_frame_log.clear()
         self.tracker.reset()  # new child: lock again at the start line
 
     def _do_video(self, on):
@@ -633,7 +758,9 @@ class Runner:
     def close(self):
         """Window closed or Q: an unconfirmed clip is discarded."""
         self._close_video(keep=False)
+        self._flush_ui_tries()
         self._flush_bundles()
+        self._ui_frame_log.clear()
 
     def _trim_frame_log(self) -> None:
         if not self._frame_log:
@@ -643,26 +770,44 @@ class Runner:
         while self._frame_log and latest_t - self._frame_log[0][0] > keep_s:
             self._frame_log.popleft()
 
-    def _run_bundle(self, path: Path, try_frames: list[np.ndarray], force_videos: bool) -> None:
+    def _run_bundle(
+        self,
+        path: Path,
+        try_frames: list[np.ndarray],
+        force_videos: bool,
+        ui_frames: list[_UIFrame] | None = None,
+    ) -> None:
         try:
-            save_try_bundle(path, raw_frames=try_frames, force_videos=force_videos)
+            save_try_bundle(
+                path,
+                raw_frames=try_frames,
+                force_videos=force_videos,
+                ui_frames=ui_frames,
+                show_score=self.show_score,
+            )
         except Exception as e:
             if not self.video_error:
                 self.video_error = f"Video not saved: {e}"
 
     def _bundle_worker(self) -> None:
         assert self._bundle_queue is not None
+        jobs = self._bundle_queue
         while True:
-            job = self._bundle_queue.get()
+            job = jobs.get()
             try:
                 if job is None:
                     return
-                path, try_frames, force_videos = job
-                self._run_bundle(path, try_frames, force_videos)
+                self._run_bundle(*job)
             finally:
-                self._bundle_queue.task_done()
+                jobs.task_done()
 
-    def _enqueue_bundle(self, path: Path, try_frames: list[np.ndarray], force_videos: bool) -> None:
+    def _enqueue_bundle(
+        self,
+        path: Path,
+        try_frames: list[np.ndarray],
+        force_videos: bool,
+        ui_frames: list[_UIFrame] | None = None,
+    ) -> None:
         if self._bundle_queue is None:
             self._bundle_queue = queue.Queue()
         if self._bundle_thread is None or not self._bundle_thread.is_alive():
@@ -670,9 +815,17 @@ class Runner:
                 target=self._bundle_worker, name="try-bundle-writer", daemon=True
             )
             self._bundle_thread.start()
-        self._bundle_queue.put((path, try_frames, force_videos))
+        self._bundle_queue.put((path, try_frames, force_videos, ui_frames))
 
-    def _flush_bundles(self, timeout: float = 10.0) -> None:
+    def _dispatch_bundle(
+        self, path: Path, frames: list[np.ndarray], force_videos: bool, ui_frames: list[_UIFrame]
+    ) -> None:
+        if self.bundle_videos:
+            self._enqueue_bundle(path, frames, force_videos, ui_frames)
+        else:
+            self._run_bundle(path, frames, force_videos, ui_frames)
+
+    def _flush_bundles(self, timeout: float | None = None) -> None:
         thread = self._bundle_thread
         q = self._bundle_queue
         if thread is None or q is None:
@@ -680,6 +833,8 @@ class Runner:
         if thread.is_alive():
             q.put(None)
             thread.join(timeout)
+            if thread.is_alive():
+                return
         self._bundle_thread = None
         self._bundle_queue = None
 
@@ -807,10 +962,16 @@ class Runner:
         force_videos = self.bundle_videos or (
             self.session.consent_level == 2 and self.last_frame is not None
         )
-        if self.bundle_videos:
-            self._enqueue_bundle(path, try_frames, force_videos)
+        key = p.get("ui_key")
+        if key is not None and self.session.consent_level == 3:
+            if key not in self._ui_tries:
+                self._ui_tries[key] = _TryUI(self._extract_ui_frames(tr))
+            clip = self._ui_tries[key]
+            clip.bundle = (path, try_frames, force_videos)
+            if clip.landed or not self.capture_result_ui or not clip.movement:
+                self._publish_ui_try(key, clip)
         else:
-            self._run_bundle(path, try_frames, force_videos)
+            self._dispatch_bundle(path, try_frames, force_videos, self._extract_ui_frames(tr))
         self.saved.append(path)
         self.ctrl.saved(task, self.session._counts[task])  # never the score (testing mode)
         if video_path is not None:

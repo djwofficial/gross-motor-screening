@@ -36,6 +36,7 @@ from common.format import Try, validate
 from model.predict import CHECK_BY_TEACHER_BELOW
 
 DEFAULT_OUT_DIR = Path.home() / "Desktop" / "gross-motor-output"
+UI_VIDEO_FPS = 30.0  # presentation-video cadence, matching the existing video default
 
 
 @dataclass(frozen=True)
@@ -80,6 +81,14 @@ def age_in_range(age_months: int) -> bool:
     return AGE_RANGE_MONTHS[0] <= int(age_months) <= AGE_RANGE_MONTHS[1]
 
 
+def prediction_confidence_text(value: float) -> str:
+    """Format confidence without making a value below the review boundary appear to pass."""
+    text = f"{value:.2%}"
+    if value < CHECK_BY_TEACHER_BELOW and text == f"{CHECK_BY_TEACHER_BELOW:.2%}":
+        text = "<" + text
+    return text.replace(".", ",")
+
+
 def _write_durable(path: Path, text: str) -> None:
     """Write text to path atomically and make sure it is on the disk before returning."""
     tmp = path.with_suffix(path.suffix + ".tmp")
@@ -105,6 +114,7 @@ class Session:
         if consent_level not in (None, 1, 2, 3):
             raise ValueError("consent_level must be 1, 2 or 3")
         self.consent_level = consent_level
+        self.export_predictions = False
         self.log_path = self.out_dir / "log.csv"
         if self.log_path.exists() and self.log_path.stat().st_size > 0:
             with self.log_path.open(newline="", encoding="utf-8") as f:
@@ -190,8 +200,12 @@ class Session:
                     "guessed_leg": guessed_leg,
                     "task_confidence": f"{task_confidence:.2f}",
                     "corrected": int(corrected),
-                    "score": "" if check else score,
-                    "confidence": f"{confidence:.2f}",
+                    "score": score
+                    if not check or (self.export_predictions and confidence > 0)
+                    else "",
+                    "confidence": str(float(confidence))
+                    if self.export_predictions
+                    else f"{confidence:.2f}",
                     "check_by_teacher": int(check),
                     "reasons": reasons,
                     "n_frames": tr.n_frames,
@@ -225,6 +239,7 @@ def format_try_summary(
     has_raw: bool,
     has_ui: bool,
     has_stick: bool,
+    show_score: bool = False,
 ) -> str:
     """Build a human-readable text report for summary.txt in the per-try folder."""
     from features.clues import CLUE_NAMES
@@ -262,11 +277,21 @@ def format_try_summary(
     check = bool(rec.get("check_by_teacher", False))
     score = rec.get("score")
     confidence = float(rec.get("confidence", 0.0))
-    if check or score is None or score == "":
+    if show_score and (confidence <= 0 or score is None or score == ""):
+        verdict = "Model unavailable"
+    elif not show_score and (check or score is None or score == ""):
         verdict = "Check by teacher"
     else:
         s_int = int(score)
         verdict = f"{s_int} {LABELS.get(s_int, '')}".strip()
+    if show_score:
+        confidence_label = (
+            f"{prediction_confidence_text(confidence)} ({confidence})"
+            if confidence > 0
+            else "Not available"
+        )
+    else:
+        confidence_label = f"{confidence:.0%} ({confidence:.2f})"
     reasons = str(rec.get("reasons") or "")
 
     clues = rec.get("clues") or {}
@@ -292,7 +317,7 @@ def format_try_summary(
         f"Operator edited : {'yes' if corrected else 'no'}",
         "-" * 72,
         f"Score           : {verdict}",
-        f"Confidence      : {confidence:.0%} ({confidence:.2f})",
+        f"Confidence      : {confidence_label}",
         f"Check by teacher: {'yes' if check else 'no'}",
         f"Summary reasons : {reasons}",
         f"Duration        : {duration_s:.2f} s ({n_frames} frames)",
@@ -374,124 +399,116 @@ def render_ui_video(
     out_path: Path,
     raw_frames: list[np.ndarray],
     fps: float,
+    *,
+    ui_frames: list[tuple[float, bytes]] | None = None,
+    show_score: bool = False,
 ) -> Path:
-    """Write ui.mp4: mirrored camera frame + mirrored BODY_25 skeleton + Cyber HUD overlay."""
+    """Write displayed window composites, or replay through the same GUI renderer.
+
+    Captured composites already include mirroring, fonts, meters and overlays. They must
+    never be decorated or mirrored again. Their wall timestamps determine playback pace.
+    Old recordings have no live UI history, so their fallback is a reconstructed replay.
+    The reconstructed replay only displays scores when the caller requests them.
+    """
     import cv2
 
-    from app.screen import draw_skeleton
-    from viz.replay import state_at
+    if ui_frames:
+        stamps = np.asarray([frame[0] for frame in ui_frames], dtype=np.float64)
+        if not np.isfinite(stamps).all() or np.any(np.diff(stamps) <= 0):
+            raise ValueError("UI frame timestamps must be finite and strictly increasing")
+        first = cv2.imdecode(np.frombuffer(ui_frames[0][1], np.uint8), cv2.IMREAD_COLOR)
+        if first is None:
+            raise ValueError("Captured UI frame could not be decoded")
+        w, h = _even_frame_size(first)
+        fps = UI_VIDEO_FPS
+        span = float(stamps[-1] - stamps[0]) if len(stamps) > 1 else float(tr.duration)
+        count = max(1, int(round(span * fps)) + 1)
+        indices = np.maximum(
+            0, np.searchsorted(stamps, stamps[0] + np.arange(count) / fps, side="right") - 1
+        )
+        # Rounding the clip length can put the last sample just before its final snapshot.
+        indices[-1] = len(ui_frames) - 1
 
-    if not raw_frames:
-        raise ValueError("raw_frames must not be empty")
+        def pictures():
+            previous, picture = 0, first
+            for index in indices:
+                if int(index) != previous:
+                    picture = cv2.imdecode(
+                        np.frombuffer(ui_frames[int(index)][1], np.uint8), cv2.IMREAD_COLOR
+                    )
+                    if picture is None:
+                        raise ValueError("Captured UI frame could not be decoded")
+                    previous = int(index)
+                yield _fit_frame(picture, w, h)
+    else:
+        if not raw_frames:
+            raise ValueError("No camera frames or captured UI frames to export")
+        from app import screen
+        from app.demo import LIVE_EVERY_S, LIVE_MIN_S, DemoRunner
+        from app.main import score_try
+        from model.predict import predict_proba
+
+        meta = rec.get("meta") or {}
+        size = (
+            int(meta.get("width") or raw_frames[0].shape[1]),
+            int(meta.get("height") or raw_frames[0].shape[0]),
+        )
+        mode = meta.get("mode", "manual")
+        runner = DemoRunner(
+            Path(out_path).parent,
+            mode=mode if mode in ("gesture", "auto", "manual") else "manual",
+            frame_size=size,
+            source="fake",
+        )
+        c = runner.ctrl
+        c.child, c.age, c.consent = str(meta.get("child", "")), int(meta.get("age_months") or 0), 3
+        c.state = "recording"
+        c.manual = c.mode == "manual"
+        c.video = bool(meta.get("video"))
+        task, leg = int(meta.get("task", 1)), meta.get("leg")
+        runner.detect = {
+            "task": task,
+            "leg": leg,
+            "confidence": float(rec.get("task_confidence") or 0),
+        }
+        w, h = screen.W, screen.H
+
+        def pictures():
+            last_score = -float("inf")
+            runner.buf = []
+            for i, raw in enumerate(raw_frames):
+                j = min(i, len(tr.t) - 1)
+                elapsed = float(tr.t[j] - tr.t[0])
+                runner.now = elapsed
+                runner.last_frame, runner.last_points = raw, tr.points[j]
+                runner.buf.append((elapsed, tr.points[j], None))
+                if runner.splitter is not None:
+                    runner.splitter.cur = runner.buf
+                if show_score and elapsed >= LIVE_MIN_S and elapsed - last_score >= LIVE_EVERY_S:
+                    last_score = elapsed
+                    prefix = Try(points=tr.points[: j + 1], t=tr.t[: j + 1] - tr.t[0], meta={})
+                    try:
+                        clues, score, confidence, reasons = score_try(prefix, task)
+                        runner.live = {
+                            "task": task,
+                            "leg": leg,
+                            "score": score,
+                            "confidence": confidence,
+                            "reasons": reasons,
+                            "proba": predict_proba(task, clues),
+                        }
+                    except ValueError:
+                        runner.live = None
+                yield _fit_frame(screen._render_at(runner, "camera", show_score, elapsed).img, w, h)
+
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    w, h = _even_frame_size(raw_frames[0])
-
-    meta = rec.get("meta") or {}
-    meta_w = float(meta.get("width") or w)
-    meta_h = float(meta.get("height") or h)
-    sx, sy = w / max(meta_w, 1.0), h / max(meta_h, 1.0)
-
-    child = str(meta.get("child", ""))
-    age_months = int(meta.get("age_months", 0))
-    task = int(meta.get("task", 1))
-    task_name = TASKS.get(task, f"task {task}")
-    try_n = int(meta.get("try", 1))
-    leg = str(meta.get("leg", ""))
-    leg_part = "" if task == 3 or not leg else f" (Leg {leg})"
-
-    check = bool(rec.get("check_by_teacher", False))
-    score = rec.get("score")
-    confidence = float(rec.get("confidence", 0.0))
-    if check or score is None or score == "":
-        verdict = "Check by teacher"
-        verdict_bgr = (255, 140, 197)  # purple
-    else:
-        s_int = int(score)
-        verdict = f"{s_int} {LABELS.get(s_int, '')}".strip()
-        verdict_bgr = {0: (85, 51, 255), 1: (61, 255, 198), 2: (106, 255, 0)}.get(
-            s_int, (255, 229, 0)
-        )
-    reasons = str(rec.get("reasons") or "")
-    events = rec.get("events")
-    duration = float(tr.duration)
-
-    top_h = max(12, min(48, h // 6))
-    bot_h = max(12, min(52, h // 6))
-    cyan_bgr = (255, 229, 0)
-    text_bgr = (255, 248, 232)
-    surface_bgr = np.array([36, 17, 10], dtype=np.float32)
-    font_scale = max(0.32, min(0.62, w / 1600.0))
-    thick = 1 if w < 900 else 2
-
-    top_left = f"GROSS MOTOR SCREENING | Child {child} ({age_months}m) | Task {task}: {task_name}{leg_part}"
-    bottom_line = f"Try #{try_n} | {verdict} | Confidence {confidence:.0%} | {reasons}"
-
     writer = cv2.VideoWriter(str(out_path), cv2.VideoWriter_fourcc(*"mp4v"), float(fps), (w, h))
     if not writer.isOpened():
         raise RuntimeError(f"OpenCV could not open a video writer for {out_path}")
     try:
-        for i, raw in enumerate(raw_frames):
-            base = _fit_frame(raw, w, h)
-            img = cv2.flip(base, 1).copy()
-
-            p_idx = min(i, len(tr.points) - 1)
-            pts = tr.points[p_idx].copy()
-            ok = pts[:, 2] > 0
-            pts[:, 0] = np.where(ok, w - pts[:, 0] * sx, 0.0)
-            pts[:, 1] = np.where(ok, pts[:, 1] * sy, 0.0)
-            draw_skeleton(img, pts, 1.0, 0.0, 0.0)
-
-            img[:top_h] = (img[:top_h].astype(np.float32) * 0.22 + surface_bgr * 0.78).astype(
-                np.uint8
-            )
-            cv2.line(img, (0, top_h - 1), (w - 1, top_h - 1), cyan_bgr, 1)
-
-            img[h - bot_h :] = (
-                img[h - bot_h :].astype(np.float32) * 0.18 + surface_bgr * 0.82
-            ).astype(np.uint8)
-            cv2.line(img, (0, h - bot_h), (w - 1, h - bot_h), verdict_bgr, 2)
-
-            t_i = float(tr.t[min(i, len(tr.t) - 1)])
-            st = state_at(events, t_i)
-            top_right = f"t = {t_i:.2f}s / {duration:.2f}s" + (f" [{st}]" if st else "")
-
-            ty_top = max(10, int(top_h * 0.68))
-            cv2.putText(
-                img,
-                top_left,
-                (10, ty_top),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                font_scale,
-                text_bgr,
-                thick,
-                cv2.LINE_AA,
-            )
-            (tw, _), _ = cv2.getTextSize(top_right, cv2.FONT_HERSHEY_SIMPLEX, font_scale, 1)
-            if w - tw - 12 > w // 2:
-                cv2.putText(
-                    img,
-                    top_right,
-                    (w - tw - 10, ty_top),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    font_scale,
-                    cyan_bgr,
-                    1,
-                    cv2.LINE_AA,
-                )
-
-            ty_bot = h - bot_h + max(10, int(bot_h * 0.66))
-            cv2.putText(
-                img,
-                bottom_line,
-                (10, ty_bot),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                font_scale,
-                verdict_bgr,
-                thick,
-                cv2.LINE_AA,
-            )
-            writer.write(img)
+        for picture in pictures():
+            writer.write(picture)
     finally:
         writer.release()
     return out_path
@@ -502,6 +519,8 @@ def save_try_bundle(
     raw_frames: list[np.ndarray] | None = None,
     *,
     force_videos: bool = False,
+    ui_frames: list[tuple[float, bytes]] | None = None,
+    show_score: bool = False,
 ) -> TryBundle:
     """Create a summary and consent-permitted videos alongside the saved points JSON."""
     json_path = Path(json_path)
@@ -532,7 +551,16 @@ def save_try_bundle(
     try:
         if frames_to_write and consent == 3:
             raw_video = render_raw_video(folder / "raw.mp4", frames_to_write, fps)
-            ui_video = render_ui_video(tr, rec, folder / "ui.mp4", frames_to_write, fps)
+        if consent == 3 and (ui_frames or frames_to_write):
+            ui_video = render_ui_video(
+                tr,
+                rec,
+                folder / "ui.mp4",
+                frames_to_write,
+                fps,
+                ui_frames=ui_frames,
+                show_score=show_score,
+            )
         if want_video and consent in (2, 3):
             from viz.replay import render as render_stick_video
 
@@ -547,6 +575,7 @@ def save_try_bundle(
             has_raw=raw_video is not None,
             has_ui=ui_video is not None,
             has_stick=stick_video is not None,
+            show_score=show_score,
         )
         _write_durable(summary_file, summary_text)
 

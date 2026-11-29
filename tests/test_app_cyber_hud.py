@@ -142,15 +142,15 @@ def test_result_box_and_sidebar_with_show_score(tmp_path, fake_clock):
     r.now = 11.0
     texts = screen.render(r, "camera", show_score=True).texts
     assert {"TASK 2", "PERFECT"} <= set(texts)
-    assert "MODEL CONFIDENCE" not in texts
+    assert "HOPS" not in texts
     assert "THIS RECORDING" in texts and "T1 STAND RIGHT" in texts and "T2 HOP RIGHT" not in texts
     fake_clock["now"] += 1.2
     texts = screen.render(r, "camera", show_score=True).texts
-    assert {"MODEL CONFIDENCE", "88%", "HOPS", "6", "3.2 s"} <= set(texts)
+    assert {"Confidence rate  88,00%", "HOPS", "6", "3.2 s"} <= set(texts)
     fake_clock["now"] += screen.BOX_SHOW_S
     r.now = 12.6  # the box has landed: the new row is in the sidebar
     texts = screen.render(r, "camera", show_score=True).texts
-    assert "T2 HOP RIGHT" in texts and "T1 STAND RIGHT" in texts and "MODEL CONFIDENCE" not in texts
+    assert "T2 HOP RIGHT" in texts and "T1 STAND RIGHT" in texts and "HOPS" not in texts
     assert "Reference only, not a diagnosis." not in texts
 
 
