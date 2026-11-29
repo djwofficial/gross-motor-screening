@@ -1277,6 +1277,67 @@ def _to_canvas(runner, x: float, y: float) -> tuple[float, float]:
     return VX + ox + (fw - x) * s, VY + oy + y * s
 
 
+def _to_frame(runner, x: float, y: float) -> tuple[float, float] | None:
+    """Mirrored window pixel -> unmirrored frame pixel (inverse of _to_canvas), or None when the
+    point is outside the video stage."""
+    if not (VX <= x < VX + VW and VY <= y < VY + VH):
+        return None
+    fw, _fh = runner.frame_size
+    s, _dw, _dh, ox, oy = _stage_transform(runner.frame_size)
+    return fw - (x - VX - ox) / s, (y - VY - oy) / s
+
+
+def _person_box(person: np.ndarray, min_score: float = 0.3):
+    """(x0, y0, x1, y1) of the found points of one person (25, 3), unmirrored pixels, or None."""
+    ok = person[:, 2] > min_score
+    if ok.sum() < 3:
+        return None
+    (x0, y0), (x1, y1) = person[ok, :2].min(axis=0), person[ok, :2].max(axis=0)
+    return float(x0), float(y0), float(x1), float(y1)
+
+
+def _person_marks(cv: Canvas, runner) -> None:
+    """Click-to-focus aids: the person under the pointer gets a box ("Click to focus"), and a
+    person picked by hand gets a FOCUSED tag. Nothing while setup or confirm covers the video."""
+    if runner.ctrl.state in ("setup", "confirm"):
+        return
+    people = getattr(runner, "last_people", None)
+    tracker = getattr(runner, "tracker", None)
+    if people is None or tracker is None:
+        return
+    idx = getattr(runner, "last_index", None)
+    pointer = getattr(runner, "pointer", None)
+    hover = None
+    if pointer is not None and (f := _to_frame(runner, *pointer)) is not None:
+        hover = tracker.person_at(people, *f)
+    for i, person in enumerate(people):
+        focused = i == idx and getattr(tracker, "pinned", False)
+        if i != hover and not focused:
+            continue
+        box = _person_box(person)
+        if box is None:
+            continue
+        ax, ay = _to_canvas(runner, box[2], box[1])  # mirrored: right edge becomes left
+        bx, by = _to_canvas(runner, box[0], box[3])
+        pad = 10
+        x, y, w, h = ax - pad, ay - pad, bx - ax + 2 * pad, by - ay + 2 * pad
+        if i == hover and i != idx:
+            _brackets(cv, x, y, w, h, 14, AMBER, th=2)
+            cv.text(x + w / 2, y - 8, "Click to focus", 14, "bold", AMBER, "cb", shadow=True)
+        if focused:
+            _brackets(cv, x, y, w, h, 14, GREEN, th=2)
+            cv.text(
+                x + w / 2,
+                y - 8,
+                "FOCUSED · right-click: auto",
+                13,
+                "bold",
+                GREEN,
+                "cb",
+                shadow=True,
+            )
+
+
 def _start_box(runner) -> tuple[tuple[float, float, float, float], bool]:
     """The start area in unmirrored frame pixels, and whether it was calibrated."""
     from live.start_area import default_start_area
@@ -2735,6 +2796,8 @@ def _render_at(runner, view: str, show_score: bool, now: float) -> Canvas:
         a.go_since = now
     cv = Canvas(bg=None)  # _video paints every pixel
     _video(cv, runner, view, now, a)
+    if view != "neutral":
+        _person_marks(cv, runner)
     if _ui_hidden(c):
         if show_score and hasattr(runner, "presentation_results"):
             _advance_results(runner, a, now)
@@ -2923,8 +2986,8 @@ def run_window(
                 runner.press(k)
             while clicks and not runner.quit:
                 key = clicks.pop(0)
-                if not splash.consume(key, _clock()):
-                    runner.press(key)
+                if isinstance(key, tuple) or not splash.consume(key, _clock()):
+                    _dispatch_click(runner, key)
             if cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
                 break
     finally:
@@ -2942,7 +3005,8 @@ def _mouse_handler(runner, clicks: list, cv2, splash: _Splash | None = None):
     """A click is a press and release on the same button; it queues that button's key."""
     down = getattr(cv2, "EVENT_LBUTTONDOWN", 1)
     up = getattr(cv2, "EVENT_LBUTTONUP", 4)
-    pressed: dict = {"key": None}
+    right_up = getattr(cv2, "EVENT_RBUTTONUP", 5)
+    pressed: dict = {"key": None, "at": None}
 
     def target(x, y):
         close = _window_close_button(runner.ctrl)
@@ -2960,12 +3024,32 @@ def _mouse_handler(runner, clicks: list, cv2, splash: _Splash | None = None):
                     clicks.append("SPLASH_SKIP")
                 pressed["key"] = None
             return
+        if event == right_up:
+            if runner.ctrl.state not in ("setup", "confirm"):
+                clicks.append(("UNPICK",))
+            return
         if event == down:
-            pressed["key"] = target(x, y)
+            pressed["key"], pressed["at"] = target(x, y), (x, y)
         elif event == up:
             k = target(x, y)
             if k is not None and k == pressed["key"]:
                 clicks.append(k)
-            pressed["key"] = None
+            elif k is None and pressed["key"] is None and pressed["at"] is not None:
+                # a click on the video, not on a button: focus on the person there
+                f = _to_frame(runner, x, y)
+                if f is not None and runner.ctrl.state not in ("setup", "confirm"):
+                    clicks.append(("PICK", *f))
+            pressed["key"], pressed["at"] = None, None
 
     return on_mouse
+
+
+def _dispatch_click(runner, key) -> None:
+    """A queued click: a button key, or ("PICK", x, y) / ("UNPICK",) for the person focus."""
+    if isinstance(key, tuple):
+        if key[0] == "PICK" and hasattr(runner, "select_person"):
+            runner.select_person(key[1], key[2])
+        elif key[0] == "UNPICK" and hasattr(runner, "unselect_person"):
+            runner.unselect_person()
+        return
+    runner.press(key)

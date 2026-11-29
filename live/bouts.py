@@ -128,7 +128,9 @@ class BoutSegmenter(Segmenter):
         if self.state == "ready":
             off_rest = float(np.max(np.linalg.norm(shape - self.rest, axis=1)))
             if speed > self.p["move_speed"] or off_rest > self.p["pose_tol"] or not feet:
-                self.state = "recording"
+                # the stillness before the start must not count toward the end: a start by pose
+                # change (speed still low) kept calm_since and ended the bout one frame later
+                self.state, self.calm_since = "recording", None
                 return "start"
         if calm_for >= self.p["ready_still_s"]:
             self.state, self.rest = "ready", shape.copy()
@@ -139,7 +141,7 @@ class BoutSegmenter(Segmenter):
             if 0 < dt <= self.p["window_s"] and np.all(
                 (ground_y - ankle_y) / self.torso > self.p["move_speed"] * dt
             ):
-                self.state = "recording"
+                self.state, self.calm_since = "recording", None
                 return "start"
         return self.state
 

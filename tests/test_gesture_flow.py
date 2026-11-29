@@ -201,6 +201,26 @@ def test_splitter_finds_each_task_of_a_long_recording():
         assert bout.t[0] <= move + 0.5 and bout.t[-1] > move + 1.0
 
 
+def test_start_after_a_pose_dropout_does_not_end_at_once():
+    """Live (2026-11-29 video): the small child's legs fall under min_score for a few frames, so
+    the speed window is empty and the start comes from the pose change alone (a crouch before a
+    jump, both feet down). The stillness before it used to count toward the end, so the bout
+    ended one frame after it started and the panel fell back to IDLE."""
+    from live.bouts import BoutSegmenter
+
+    stand = _stand()
+    torso = float(np.linalg.norm(stand[b.NECK, :2] - stand[b.MID_HIP, :2]))
+    crouch = stand.copy()
+    feet = [b.L_ANKLE, b.R_ANKLE, *b.LEFT_FOOT, *b.RIGHT_FOOT]
+    body = [j for j in range(25) if j not in feet]
+    crouch[body, 1] += 0.4 * torso  # hips and everything above go down, feet stay
+    frames = [stand] * int(1.5 * FPS) + [None] * int(0.5 * FPS) + [crouch] * int(0.6 * FPS)
+    seg = BoutSegmenter(start_area=None, ready_still_s=0.6, end_still_s=1.0)
+    ev = [seg.update(p, i / FPS) for i, p in enumerate(frames)]
+    assert ev.count("start") == 1
+    assert "end" not in ev  # 0.6 s of crouch is not 1.0 s of calm
+
+
 def test_stand_straight_into_hops_is_two_attempts():
     t1 = make_fake_try(1, "R", seconds=4.0)
     lift = t1.points[(t1.t > 0.5) & (t1.t < 3.0)]

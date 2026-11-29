@@ -519,6 +519,8 @@ class Runner:
         self.pending: dict | None = None  # stopped try waiting for Enter/Backspace
         self.hist: deque = deque()  # (t, points25) for the readiness check and fps
         self.last_points = None
+        self.last_people = np.zeros((0, 25, 3), np.float32)  # everyone in the last frame
+        self.last_index: int | None = None  # which of them is the tracked child
         self.last_frame = None
         self.saved: list[Path] = []
         self.quit = False
@@ -556,6 +558,7 @@ class Runner:
                 self.buf = []
         people25 = halpe_to_body25(kp26, sc26)
         i = self.tracker.update(people25, t)  # the locked child; anyone else is ignored
+        self.last_people, self.last_index = people25, i
         found = i is not None
         if found:
             child25 = people25[i].astype(np.float32)
@@ -596,6 +599,45 @@ class Runner:
         if c.mode == "auto" and c.state in ("idle", "ready", "recording"):
             ev = self.seg.update(child25 if found else None, t)
             self._apply(c.segment(ev))
+
+    # ------------------------------------------------------------- pick the child by hand
+    def select_person(self, x: float, y: float) -> bool:
+        """Follow the person under (x, y), unmirrored frame pixels (a click in the window).
+
+        Auto-detect can lock on a parent or another child; a click fixes it without clearing
+        the room. The pick stays until a right-click (unselect_person) or the next child."""
+        if self.ctrl.state in ("setup", "confirm"):
+            return False
+        i = self.tracker.person_at(self.last_people, x, y)
+        if i is None:
+            self.ctrl.message = "No person there. Click on the child to focus on them."
+            return False
+        if i == self.last_index and self.tracker.pinned:
+            return True
+        t = self.pre[-1][0] if self.pre else None
+        if not self.tracker.pin(self.last_people[i], t):
+            return False
+        self._switched_person()
+        self.last_index = i
+        self.last_points = self.last_people[i].astype(np.float32)
+        self.ctrl.message = "Focused on the selected person. Right-click to go back to auto."
+        return True
+
+    def unselect_person(self) -> None:
+        """Right-click: back to choosing the child automatically."""
+        if not self.tracker.pinned:
+            return
+        self.tracker.unpin()
+        self._switched_person()
+        self.ctrl.message = "Auto focus: the child is chosen automatically again."
+
+    def _switched_person(self) -> None:
+        """The points now belong to someone else: movement detection starts over."""
+        self.seg.reset()
+        splitter = getattr(self, "splitter", None)
+        if splitter is not None:
+            splitter.restart()
+            splitter.seg.reset()
 
     def press(self, k: str | None, now: float | None = None) -> None:
         previous_state = self.ctrl.state
@@ -840,7 +882,7 @@ class Runner:
 
     def _do_ready_ok(self):
         self.seg.reset()
-        self.tracker.reset()  # the child stands at the start line now: lock on them
+        self.tracker.reset(keep_pin=True)  # lock on the child at the start line (a hand pick stays)
 
     def _do_pause(self, _paused: bool):
         self.seg.reset()

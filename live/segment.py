@@ -148,7 +148,8 @@ class Segmenter:
                 or (off_rest is not None and off_rest > self.p["pose_tol"])
                 or not self._feet_down(shape)
             ):
-                self.state = "recording"
+                # the ready stillness must not count toward the end (else start -> end at once)
+                self.state, self.still_since = "recording", None
                 return "start"
             if still_for >= self.p["ready_still_s"] and self._feet_down(shape):
                 self.rest = shape.copy()  # follow small changes while waiting
