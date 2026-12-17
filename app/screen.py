@@ -1047,6 +1047,19 @@ def buttons(runner) -> list[Button]:
             ]
         else:
             right += _idle_or_recording_buttons(c, st, show_pause=False)
+    if st in ("idle", "ready") and c.consent == 3 and getattr(runner, "microphone", None):
+        enabled = runner.mic_enabled
+        right.insert(
+            0,
+            Button(
+                "M",
+                "Mic on" if enabled else "Mic off",
+                "M",
+                selected=enabled,
+                colour=RED,
+                dot=RED if enabled else FAINT,
+            ),
+        )
     for pad in (12, 10, 8, 6):
         if _place(left, right, pad):
             break
@@ -1607,6 +1620,12 @@ def _top_bar(cv: Canvas, runner, now: float) -> None:
     x = chip_x - 6
 
     items: list[tuple[str, tuple[int, int, int], tuple[int, int, int] | None, str]] = []
+    microphone = getattr(runner, "microphone", None)
+    if microphone is not None and runner.mic_enabled:
+        if runner.mic_error:
+            items.append(("Mic unavailable", AMBER, AMBER, "semibold"))
+        elif microphone.active:
+            items.append(("Mic recording", RED, RED, "semibold"))
     if c.state != "recording":
         fps = runner.fps() if hasattr(runner, "fps") else 0.0
         mode = MODE_NAMES.get(c.mode, c.mode)

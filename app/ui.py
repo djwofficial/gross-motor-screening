@@ -49,6 +49,7 @@ from pathlib import Path
 
 import numpy as np
 
+from app.microphone import MacMicrophone, Recording, TryAudio
 from app.session import (
     AGE_RANGE_MONTHS,
     DEFAULT_OUT_DIR,
@@ -74,6 +75,7 @@ class _TryUI:
     card: list[_UIFrame] = field(default_factory=list)
     landed: bool = False
     bundle: tuple[Path, list[np.ndarray], bool] | None = None
+    audio: TryAudio | None = None
 
     def frames(self) -> list[_UIFrame]:
         if not self.movement or not self.card:
@@ -526,6 +528,10 @@ class Runner:
         self.quit = False
         self.recorder = None  # live.video_writer.TryVideoRecorder of the current try
         self.video_error: str | None = None  # set for the rest of the try after a writer error
+        self.microphone: MacMicrophone | None = None
+        self.mic_enabled = False
+        self.mic_error: str | None = None
+        self._recorded_audio: Recording | None = None
         self._frame_log: deque[tuple[float, np.ndarray]] = deque()
         self._ui_frame_log: deque[tuple[float, float, bytes]] = deque()
         self._ui_tries: dict[int, _TryUI] = {}
@@ -641,8 +647,12 @@ class Runner:
 
     def press(self, k: str | None, now: float | None = None) -> None:
         previous_state = self.ctrl.state
+        if k == "M" and previous_state in ("idle", "ready"):
+            self._toggle_microphone()
+            return
         self._apply(self.ctrl.key(k, now))
         if previous_state != "setup" and self.ctrl.state == "setup":
+            self.mic_enabled = False
             self._flush_ui_tries()
             self._ui_frame_log.clear()
 
@@ -723,7 +733,7 @@ class Runner:
     def _publish_ui_try(self, key: int, clip: _TryUI) -> None:
         del self._ui_tries[key]
         if clip.bundle is not None:
-            self._dispatch_bundle(*clip.bundle, clip.frames())
+            self._dispatch_bundle(*clip.bundle, clip.frames(), clip.audio)
 
     def _flush_ui_tries(self) -> None:
         for key, clip in list(self._ui_tries.items()):
@@ -739,6 +749,8 @@ class Runner:
 
     def _do_child(self, code, age, consent):
         self._flush_ui_tries()
+        self.mic_enabled = False
+        self.mic_error = None
         self.session = Session(
             self.out_dir, child=code, age_months=age, video=False, consent_level=consent
         )
@@ -753,6 +765,36 @@ class Runner:
         # so turning V off in the middle of a try stops adding frames from then on.
         if self.session is not None:
             self.session.video = bool(on)
+
+    def _toggle_microphone(self) -> None:
+        if self.microphone is None or self.session is None or self.session.consent_level != 3:
+            return
+        self.mic_enabled = not self.mic_enabled
+        self.mic_error = None
+        if self.mic_enabled:
+            try:
+                self.microphone.prepare()
+            except OSError as exc:
+                self.mic_enabled = False
+                self.mic_error = f"Mic unavailable: {exc}"
+        self.ctrl.message = self.mic_error or (
+            "Mic enabled. Allow microphone access if macOS asks."
+            if self.mic_enabled
+            else "Mic off."
+        )
+
+    def _stop_microphone(self, *, keep: bool) -> None:
+        self._recorded_audio = None
+        if self.microphone is None:
+            return
+        try:
+            audio = self.microphone.stop()
+        except OSError as exc:
+            if keep:
+                self.mic_error = f"Mic audio unavailable: {exc}"
+        else:
+            if keep:
+                self._recorded_audio = audio
 
     # ------------------------------------------------------------- video (Revallo's #30)
     def _start_video(self):
@@ -799,9 +841,12 @@ class Runner:
 
     def close(self):
         """Window closed or Q: an unconfirmed clip is discarded."""
+        self._stop_microphone(keep=False)
         self._close_video(keep=False)
         self._flush_ui_tries()
         self._flush_bundles()
+        if self.microphone is not None:
+            self.microphone.close()
         self._ui_frame_log.clear()
 
     def _trim_frame_log(self) -> None:
@@ -818,6 +863,7 @@ class Runner:
         try_frames: list[np.ndarray],
         force_videos: bool,
         ui_frames: list[_UIFrame] | None = None,
+        audio: TryAudio | None = None,
     ) -> None:
         try:
             save_try_bundle(
@@ -826,6 +872,7 @@ class Runner:
                 force_videos=force_videos,
                 ui_frames=ui_frames,
                 show_score=self.show_score,
+                audio=audio,
             )
         except Exception as e:
             if not self.video_error:
@@ -849,6 +896,7 @@ class Runner:
         try_frames: list[np.ndarray],
         force_videos: bool,
         ui_frames: list[_UIFrame] | None = None,
+        audio: TryAudio | None = None,
     ) -> None:
         if self._bundle_queue is None:
             self._bundle_queue = queue.Queue()
@@ -857,15 +905,20 @@ class Runner:
                 target=self._bundle_worker, name="try-bundle-writer", daemon=True
             )
             self._bundle_thread.start()
-        self._bundle_queue.put((path, try_frames, force_videos, ui_frames))
+        self._bundle_queue.put((path, try_frames, force_videos, ui_frames, audio))
 
     def _dispatch_bundle(
-        self, path: Path, frames: list[np.ndarray], force_videos: bool, ui_frames: list[_UIFrame]
+        self,
+        path: Path,
+        frames: list[np.ndarray],
+        force_videos: bool,
+        ui_frames: list[_UIFrame],
+        audio: TryAudio | None = None,
     ) -> None:
         if self.bundle_videos:
-            self._enqueue_bundle(path, frames, force_videos, ui_frames)
+            self._enqueue_bundle(path, frames, force_videos, ui_frames, audio)
         else:
-            self._run_bundle(path, frames, force_videos, ui_frames)
+            self._run_bundle(path, frames, force_videos, ui_frames, audio)
 
     def _flush_bundles(self, timeout: float | None = None) -> None:
         thread = self._bundle_thread
@@ -894,10 +947,19 @@ class Runner:
             self.buf = list(self.pre)  # keep the pre-roll before the start (points only, no video)
         self.pending = None
         self._start_video()
+        self._recorded_audio = None
+        self.mic_error = None
+        if self.microphone is not None and self.mic_enabled and self.ctrl.consent == 3:
+            try:
+                self.microphone.prepare()
+                self.microphone.start()
+            except OSError as exc:
+                self.mic_error = f"Mic audio unavailable: {exc}"
 
     def _do_cancel(self):
         self.ctrl.stop_requested = False
         self.buf, self.pending = None, None
+        self._stop_microphone(keep=False)
         self._close_video(keep=False)
         self._trim_frame_log()
         self.seg.reset()
@@ -905,9 +967,11 @@ class Runner:
     def _do_stop(self):
         from model.task_classifier import predict_task
 
+        self._stop_microphone(keep=True)
         self.ctrl.stop_requested = False
         buf, self.buf = self.buf or [], None
         if len(buf) < 2:
+            self._recorded_audio = None
             self.ctrl.state = "idle"
             self.ctrl.message = "Try too short (not saved)."
             self._close_video(keep=False)
@@ -942,6 +1006,7 @@ class Runner:
         # clip was really written, and the JSON names the clip.
         video_path = self._close_video(keep=True)
         self._write_try(p, task, leg, corrected, video_path)
+        self._recorded_audio = None
         self._trim_frame_log()
         self.seg.reset()
 
@@ -1005,15 +1070,24 @@ class Runner:
             self.session.consent_level == 2 and self.last_frame is not None
         )
         key = p.get("ui_key")
+        audio = None
+        if self._recorded_audio is not None and self.session.consent_level == 3:
+            start = self.microphone.stream_origin + float(tr.meta["t0_stream_s"])
+            audio = TryAudio(
+                self.microphone.helper, self._recorded_audio, start, start + tr.duration
+            )
         if key is not None and self.session.consent_level == 3:
             if key not in self._ui_tries:
                 self._ui_tries[key] = _TryUI(self._extract_ui_frames(tr))
             clip = self._ui_tries[key]
             clip.bundle = (path, try_frames, force_videos)
+            clip.audio = audio
             if clip.landed or not self.capture_result_ui or not clip.movement:
                 self._publish_ui_try(key, clip)
         else:
-            self._dispatch_bundle(path, try_frames, force_videos, self._extract_ui_frames(tr))
+            self._dispatch_bundle(
+                path, try_frames, force_videos, self._extract_ui_frames(tr), audio
+            )
         self.saved.append(path)
         self.ctrl.saved(task, self.session._counts[task])  # never the score (testing mode)
         if video_path is not None:

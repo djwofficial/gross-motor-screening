@@ -1,102 +1,136 @@
-# Gross motor screening (NTHU ML final project, Group 11 × KEE)
+# Gross motor screening
 
-A live laptop-webcam **screening aid** for preschool teachers: one child does one task
-(stand on one leg, hop on one leg, standing long jump), RTMPose finds the body points, and a
-model gives a score 0 Bad / 1 Good / 2 Perfect a few seconds after each try.
-**It is not a diagnosis.**
+NTHU ML final project, Group 11, together with KEE.
 
-- Plan, tasks and checkpoints: team Google Doc, tab *Coding plan to Nov 27*.
-- Who is doing what right now: [project board](https://github.com/users/djwofficial/projects/3).
-- Background: [docs/project.md](docs/project.md). Your own tasks: [docs/people/](docs/people/) (tell your AI "I'm <name>").
-- Rules for people and AI tools: [AGENTS.md](AGENTS.md). Read it before your first PR.
+A laptop webcam watches a preschool child (36-53 months) do one of three tasks:
 
-## 1. Install (Python 3.12)
+1. stand on one leg
+2. hop on one leg
+3. standing long jump
 
-**Windows + NVIDIA laptop** (Marty, Revallo, Freya, Theresia; also the live laptop)
-1. Check the driver: `nvidia-smi` must show `CUDA Version: 13.x` or higher. If lower, update the
-   NVIDIA driver. You do **not** need to install CUDA or cuDNN yourself: pip brings them.
-2. Install Python 3.12 from python.org (tick "Add python.exe to PATH").
-3. In the repo folder:
-   ```bat
-   py -3.12 -m venv .venv
-   .venv\Scripts\activate
-   pip install -r requirements.txt -r requirements-dev.txt
-   pip install --no-deps rtmlib==0.0.16
-   python -c "import onnxruntime as o; print(o.get_available_providers())"
-   ```
-   The last line must list `CUDAExecutionProvider`.
+RTMPose finds the body points, we turn them into a timeline and a few movement clues, and a
+random forest gives a score: 0 Bad, 1 Good or 2 Perfect. It's meant to help teachers notice kids
+who might need a closer look. It is not a diagnosis.
 
-**Mac (Apple silicon)** (Daryn, Louise): rtmlib runs on the CPU here.
+The model is trained on group B of the Korean child motor development dataset
+(Kim et al. 2023). Real kids from our testing day are only used to test, never to train.
+
+More background: [docs/project.md](docs/project.md). Rules for the team and for AI tools:
+[AGENTS.md](AGENTS.md), read it before your first PR.
+
+## Setup
+
+Python 3.12. rtmlib is installed with `--no-deps` because otherwise it pulls in the CPU
+onnxruntime and breaks the GPU one.
+
+**Mac (Apple silicon), runs on CPU**
+
 ```bash
-uv python install 3.12          # or install Python 3.12 from python.org
 uv venv --python 3.12 .venv && source .venv/bin/activate
 uv pip install -r requirements.txt -r requirements-dev.txt
 uv pip install --no-deps rtmlib==0.0.16
+python -m live.gesture --download
 ```
 
-Why `--no-deps` for rtmlib: it always pulls the CPU `onnxruntime`, which breaks
-`onnxruntime-gpu`. Its real dependencies are already pinned in `requirements.txt`.
+**Windows + NVIDIA**
 
-## 2. Dataset (group B only, never committed)
-Download `B_skel.zip` (202 MB) from GigaDB, doi [10.5524/102382](https://doi.org/10.5524/102382)
-(CC0), and put it in `data/raw/B_skel.zip`. Don't unzip it; the code reads the zip directly.
+`nvidia-smi` should say CUDA 13.x or newer. You don't need to install CUDA yourself, pip does it.
 
-**Milestone 1:**
+```bat
+py -3.12 -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt -r requirements-dev.txt
+pip install --no-deps rtmlib==0.0.16
+python -m live.gesture --download
+python -c "import onnxruntime as o; print(o.get_available_providers())"
+```
+
+The last line should include `CUDAExecutionProvider`.
+
+`live.gesture --download` grabs the hand model once (needs internet). Without it the app still
+works, a raised hand just counts as the start signal.
+
+## Dataset
+
+Get `B_skel.zip` (202 MB, CC0) from GigaDB, doi
+[10.5524/102382](https://doi.org/10.5524/102382), and drop it in `data/raw/`. Don't unzip it.
+It never goes into git.
+
+Quick check:
+
 ```bash
 python scripts/summarize_group_B.py
+# files: 4661 | children: 106 | attempts: 1555
 ```
-The first line must be `files: 4661 | children: 106 | attempts: 1555`.
 
-## 3. Run
-**Open the GUI with a double-click:** `Open GUI.command` (Mac, Finder) or `Open GUI.bat`
-(Windows + NVIDIA, Explorer) in the repo root. The first time on a Mac, allow Terminal to use the camera.
-Keys still work; every key is also a button in the bottom bar.
-The window starts recording when you hold an **open palm** to the camera (3-2-1 in the middle),
-reads every task you do in a row (stand, hop, jump: a card per task), and stops on **crossed arms
-(X)**. Space starts/stops at once. Fetch the hand model once (needs internet):
-`python -m live.gesture --download`. The old stand-still start: add `--mode auto`.
+## Running it
+
+Easiest: double-click `Open GUI.command` (Mac) or `Open GUI.bat` (Windows). On Mac, allow
+Terminal to use the camera the first time. The Mac script picks the first camera that isn't black,
+so an iPhone hooked up as Continuity Camera won't steal it.
+
+How the window works:
+
+- child holds an **open palm** to the camera, you get a 3-2-1, then it records
+- they can do several tasks in a row; each attempt gets a card with the task, score and time
+- **crossed arms (X)** stops it and every attempt is saved as its own try
+- Space starts/stops by hand, every key is also a button at the bottom
+
+From the terminal:
 
 ```bash
-python -m app.main                           # open live webcam GUI (testing mode: no score shown)
-python -m app.main --show-score              # open live webcam GUI with live score overlay
-python -m app.demo                           # open GUI: live webcam + stick figure + live score (0 Bad / 1 Good / 2 Perfect)
-python -m app.ui --camera 0 --device cpu --pose-mode lightweight --show-score   # Mac live GUI
-python -m app.ui --camera 0 --device cuda --show-score                          # Windows + NVIDIA live GUI
-python -m app.main --fake                    # whole pipeline on a fake try (auto start/end)
-python -m app.main --fake --task 1 --mode manual
-python rescore.py runs/<date>                # scores the saved tries again; must match
-pytest                                       # contract tests + smoke test (CI runs the same)
-ruff format . && ruff check .                # before every commit
-```
-`python -m app.main` runs the full joined live pipeline; every part also runs offline on
-fake data (`--fake`, `common.format.make_fake_try`) or the dataset.
+# live window with score (same as the double-click)
+python -m app.ui --camera 0 --device cpu --pose-mode lightweight --show-score   # Mac
+python -m app.ui --camera 0 --device cuda --show-score                          # Windows
 
-## 4. Repo layout
-```
-common/    shared format, BODY_25 names, torso-length geometry, pick_child   (Daryn; pick: Marty)
-data/      group B loader, raw/ (ignored)                                   (Marty)
-model/     baseline, task classifier (Marty); random forest, predict, models/ (Daryn)
-features/  moment timeline, movement clues, reason text        (Louise; task 3: Revallo)
-eval/      evaluation report (Louise), agreement tables (Theresia)
-live/      webcam + RTMPose, 26->25 conversion, fps check                   (Revallo)
-live/      segment.py (auto start/end), quality.py (readiness check)        (Theresia)
-app/       main.py (joins the parts, Daryn), ui.py + session.py (Freya)
-viz/       stick-figure replay (Freya), face blur (Theresia)
-scripts/   summarize_group_B.py (Milestone 1)
-tests/     contracts/ (the fence for every part) + test_pipeline.py (smoke test)
-docs/      task card template and task cards
-runs/      app output (ignored; testing-day data goes to the encrypted drive, never git)
+python -m app.ui --camera 0            # testing mode, no score on screen
+python -m app.demo --fake              # no webcam needed
+python -m app.main --fake              # whole pipeline once on a fake try
+python -m app.ui --camera 0 --show-score --mode auto   # old start: child stands still in the area
+python -m dashboard                    # look through saved tries at localhost:8765
+python rescore.py runs/<date>          # score saved tries again, should match
 ```
 
-## 5. Working together
-You can commit and push directly to `main` (run `git pull --rebase origin main`, `ruff format .`,
-`ruff check .`, and `pytest` first) or use a branch and a pull request. Put `Closes #<issue>` in
-your commit message (or PR) to close the task on the board. Change only your own folder; shared
-files (`common/`, `tests/contracts/`, `app/main.py`, requirements) change through Daryn. Details:
+Saved tries end up in `runs/`: one JSON per try plus a `log.csv`. That folder is gitignored.
+Anything from real kids goes to the encrypted drive only.
+
+## Before you push
+
+```bash
+ruff format . && ruff check .
+pytest
+```
+
+CI runs the same thing. Commit to `main` (`git pull --rebase origin main` first) or open a PR,
+and put `Closes #<issue>` in the message. `common/`, `tests/contracts/`, `app/main.py` and the
+requirements files go through Daryn.
+
+## What's where
+
+```
+app/        the window (ui, demo, screen), sessions and saving, main pipeline
+live/       webcam + RTMPose, Halpe-26 -> BODY_25, tracking, gestures, start/end, attempt cutting
+features/   timeline and movement clues per task
+model/      random forest training/prediction, task classifier, baseline
+models/     trained .joblib files
+common/     shared Try format, BODY_25 names, torso-length normalisation, picking the child
+data/       group B loader (raw/ is gitignored)
+eval/       report, agreement with KEE, dry run counts
+viz/        stick figure replay, face blur
+dashboard/  local read-only page for saved runs
+scripts/    dataset summary, clue checks, task 3 experiments
+tests/      contracts/ (the interfaces) + everything else
+docs/       project background, task cards, per-person notes, testing day sheets
+```
+
+## Who
+
+Daryn (lead), Marty, Louise, Revallo, Freya, Theresia. Who owns which file is in
 [AGENTS.md](AGENTS.md).
 
 ## References
-- Dataset paper: Kim H. H. et al. (2023), GigaScience 12, giad039,
+
+- Kim H. H. et al. (2023). GigaScience 12, giad039.
   https://pmc.ncbi.nlm.nih.gov/articles/PMC10220505
-- Dataset authors' code (reference only, not used): https://github.com/DigitalHealthcareLab/22ActionRecognitionTool (MIT)
+- Dataset authors' code (reference only): https://github.com/DigitalHealthcareLab/22ActionRecognitionTool
 - rtmlib: https://github.com/Tau-J/rtmlib

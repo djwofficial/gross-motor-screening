@@ -312,6 +312,7 @@ class DemoRunner(Runner):
 
         c = self.ctrl
         cut, self._cut_s = self._cut_s, None
+        self._stop_microphone(keep=True)
         c.stop_requested = False
         self.buf = None
         for bout in self.splitter.flush(until_t=cut):
@@ -320,6 +321,7 @@ class DemoRunner(Runner):
         c.state = "idle"
         self.live = self.detect = self.intermezzo = None
         if not results or self.session is None:
+            self._recorded_audio = None
             self._close_video(keep=False)
             self._trim_frame_log()
             c.message = "No task found in this recording (nothing saved)."
@@ -364,6 +366,7 @@ class DemoRunner(Runner):
                     "check": bool(d.get("check_by_teacher", r["check"])),
                 }
             )
+        self._recorded_audio = None
         self.summary = {"rows": rows, "since": self.now, "until": self.now + SUMMARY_S}
         c.message = "Recording saved." if rows else "No task could be saved from this recording."
         if video_path is not None:
@@ -581,6 +584,10 @@ def run_demo(
 
         hand = HandChecker(device=device)
     runner = DemoRunner(out_dir, mode=mode, frame_size=frame_size, source=source, hand=hand)
+    if sys.platform == "darwin" and source == "webcam":
+        from app.microphone import MacMicrophone
+
+        runner.microphone = MacMicrophone(stream.t0)
     runner.bundle_videos = True
     runner.capture_result_ui = True
     return run_window(runner, stream, lambda r: draw_demo(r, view), paced=source == "fake")

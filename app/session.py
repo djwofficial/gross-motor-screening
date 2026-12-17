@@ -31,6 +31,7 @@ from pathlib import Path
 
 import numpy as np
 
+from app.microphone import TryAudio
 from common.body25 import LABELS, TASKS
 from common.format import Try, validate
 from model.predict import CHECK_BY_TEACHER_BELOW
@@ -240,6 +241,8 @@ def format_try_summary(
     has_ui: bool,
     has_stick: bool,
     show_score: bool = False,
+    audio_files: tuple[str, ...] = (),
+    audio_error: str | None = None,
 ) -> str:
     """Build a human-readable text report for summary.txt in the per-try folder."""
     from features.clues import CLUE_NAMES
@@ -355,6 +358,10 @@ def format_try_summary(
         lines.append("  UI + skeleton : ui.mp4")
     if has_stick:
         lines.append("  Stick replay  : stick.mp4")
+    if audio_files:
+        lines.append(f"  Microphone    : {', '.join(audio_files)}")
+    if audio_error:
+        lines.append(f"  {audio_error}")
     lines.append(f"  Points JSON   : {bundle_dir.with_suffix('.json').name}")
     lines.append(f"  Shared CSV log: {log_path}")
     return "\n".join(lines) + "\n"
@@ -521,6 +528,7 @@ def save_try_bundle(
     force_videos: bool = False,
     ui_frames: list[tuple[float, bytes]] | None = None,
     show_score: bool = False,
+    audio: TryAudio | None = None,
 ) -> TryBundle:
     """Create a summary and consent-permitted videos alongside the saved points JSON."""
     json_path = Path(json_path)
@@ -547,6 +555,8 @@ def save_try_bundle(
     raw_video: Path | None = None
     ui_video: Path | None = None
     stick_video: Path | None = None
+    audio_files = []
+    audio_error = None
     summary_file = folder / "summary.txt"
     try:
         if frames_to_write and consent == 3:
@@ -567,6 +577,22 @@ def save_try_bundle(
             stick_video = render_stick_video(
                 tr, folder / "stick.mp4", fps=fps, events=rec.get("events")
             )
+        if consent == 3 and audio is not None:
+            for video, start in (
+                (raw_video, None),
+                (ui_video, ui_frames[0][0] if ui_frames else None),
+            ):
+                if video is None:
+                    continue
+                try:
+                    if audio.mux(video, start=start):
+                        audio_files.append(video.name)
+                    else:
+                        audio_error = (
+                            f"Mic audio unavailable for {video.name}: no samples in the clip."
+                        )
+                except OSError as exc:
+                    audio_error = f"Mic audio unavailable for {video.name}: {exc}"
     finally:
         summary_text = format_try_summary(
             rec,
@@ -576,6 +602,8 @@ def save_try_bundle(
             has_ui=ui_video is not None,
             has_stick=stick_video is not None,
             show_score=show_score,
+            audio_files=tuple(audio_files),
+            audio_error=audio_error,
         )
         _write_durable(summary_file, summary_text)
 
