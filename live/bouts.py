@@ -13,6 +13,7 @@ that goes straight into hopping, without putting the foot down, is cut at the fi
     done = sp.update(t, points25 or None, raw26)   # finished bouts in this frame (usually [])
     sp.current()                                   # frames of the bout so far, or None
     sp.flush(until_t)                              # close the open bout when the recording stops
+    sp.prime()                                     # a video file: ready from its first calm frame
 
 A quick two-foot take-off can start a candidate before the full ready pause. Task scoring
 still needs airborne evidence to accept it as a jump.
@@ -94,6 +95,7 @@ class BoutSegmenter(Segmenter):
         super().reset()
         self.calm_since: float | None = None
         self.ground: tuple[float, np.ndarray] | None = None
+        self.primed = False  # BoutSplitter.prime(): the first calm frame is the ready pose
 
     def update(self, points, t: float) -> str:
         f = self._features(points)
@@ -132,8 +134,8 @@ class BoutSegmenter(Segmenter):
                 # change (speed still low) kept calm_since and ended the bout one frame later
                 self.state, self.calm_since = "recording", None
                 return "start"
-        if calm_for >= self.p["ready_still_s"]:
-            self.state, self.rest = "ready", shape.copy()
+        if calm_for >= self.p["ready_still_s"] or (self.primed and self.calm_since is not None):
+            self.state, self.rest, self.primed = "ready", shape.copy(), False
         elif self.ground is not None and speed > self.p["move_speed"]:
             ground_t, ground_y = self.ground
             dt = t - ground_t
@@ -168,6 +170,12 @@ class BoutSplitter:
         self.cur = None
         if self.seg.state == "recording":
             self.seg.reset()
+
+    def prime(self):
+        """A recorded clip starts now: it may begin right at the movement (a saved try has only
+        its short pre-roll of standing), so the first calm frame counts as the ready pose
+        without the ready_still_s wait."""
+        self.seg.primed = True
 
     def current(self) -> list | None:
         return self.cur

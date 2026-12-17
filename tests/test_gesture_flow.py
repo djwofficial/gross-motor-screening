@@ -454,3 +454,119 @@ def test_gesture_done_clue_keeps_short_bad_attempts_and_pinned_zero_hops(tmp_pat
     r.ctrl.preset_task = 2
     monkeypatch.setattr(tc, "predict_task", lambda _p, _t: (2, "R", 0.42))
     assert r._judge(bout_one_hop) is not None
+
+
+# ------------------------------------------------------------- a recorded video
+
+
+def test_video_records_the_whole_clip_without_palm_and_saves_at_the_end(tmp_path, guess):
+    """--video in gesture mode: after setup the clip is one recording from its first frame (no
+    palm, no X); when it ends every attempt is saved (Daryn, 2026-12-17)."""
+    r = DemoRunner(tmp_path, mode="gesture", source="video")
+    for k in ["K", "0", "1", "ENTER", "4", "5", "ENTER", "2", "ENTER"]:
+        r.press(k)
+    assert r.ctrl.state == "readiness"
+    sc = three_tasks(Script().hold(_stand(), 1.5)).hold(crossed(_stand()), 1.5)
+    for i, item in enumerate(sc.items()):
+        r.feed(item)
+        if i == 0:
+            assert r.ctrl.state == "recording"
+    assert r.ctrl.state == "recording" and not r.saved  # the X does not stop a video
+    r.stream_ended()
+    assert r.ctrl.state == "idle"
+    assert len(r.saved) == 3
+    docs = [json.loads(p.read_text(encoding="utf-8")) for p in r.saved]
+    assert [d["meta"]["task"] for d in docs] == [1, 2, 3]
+    assert all(d["meta"]["source"] == "video" for d in docs)
+    assert "The video ended" in r.ctrl.message
+
+
+def test_video_waits_for_setup_before_reading_frames(tmp_path, monkeypatch):
+    """hold_in_setup: no PoseWorker (so no frame is read) until the splash and setup are done;
+    when the clip ends the runner saves it once."""
+    from types import SimpleNamespace
+
+    import cv2
+
+    from app import ui
+
+    now, made, states, ended = [0.0], [], [], []
+    r = DemoRunner(tmp_path, mode="gesture", source="video")
+    r.stream_ended = lambda: ended.append(r.ctrl.state)
+    keys = iter([13, *map(ord, "K01"), 13, ord("4"), ord("5"), 13, ord("2"), 13, -1, -1, ord("q")])
+
+    def wait_key(_ms):
+        now[0] += 0.1
+        return next(keys)
+
+    def worker(*_args, **_kwargs):
+        made.append(1)
+        return SimpleNamespace(
+            take=lambda **_k: [],
+            error=None,
+            ended=True,
+            items=SimpleNamespace(empty=lambda: True),
+            stop=lambda **_k: True,
+        )
+
+    monkeypatch.setattr(screen, "_clock", lambda: now[0])
+    monkeypatch.setattr(screen, "draw_splash", lambda _t: SimpleNamespace(img="splash"))
+    for name in ("namedWindow", "destroyAllWindows", "setMouseCallback", "setWindowProperty"):
+        monkeypatch.setattr(cv2, name, lambda *args: None)
+    monkeypatch.setattr(cv2, "imshow", lambda *_args: None)
+    monkeypatch.setattr(cv2, "waitKeyEx", wait_key)
+    monkeypatch.setattr(cv2, "getWindowProperty", lambda *args: 1)
+    monkeypatch.setattr(ui, "PoseWorker", worker)
+
+    def draw(runner):
+        states.append((runner.ctrl.state, len(made)))
+        return "picture"
+
+    screen.run_window(
+        r, SimpleNamespace(close=lambda: None), draw, fullscreen=False, hold_in_setup=True
+    )
+    assert all(n == 0 for st, n in states if st == "setup")
+    assert len(made) == 1 and len(ended) == 1
+
+
+def crouch(pose, seconds=0.8, depth=60.0):
+    """Bend down and come back up with both feet on the floor (the swing before a jump)."""
+    n = int(seconds * FPS)
+    pts = np.repeat(pose[None], n, axis=0).copy()
+    feet = [b.L_ANKLE, b.R_ANKLE, *range(19, 25)]
+    body = [i for i in range(25) if i not in feet]
+    drop = depth * np.sin(np.pi * np.arange(n) / n)
+    pts[:, body, 1] += drop[:, None]
+    return pts
+
+
+def _splitter_bouts(sc, prime: bool):
+    sp = BoutSplitter()
+    if prime:
+        sp.prime()
+    out = [bt for i, p in enumerate(sc.frames) for bt in sp.update(i / FPS, p)]
+    return out + sp.flush()
+
+
+def test_video_that_starts_at_the_movement_is_still_detected(tmp_path, guess):
+    """A saved try clip (raw.mp4) has only its short pre-roll of standing before the child bends
+    for the jump: less than READY_STILL_S. In video mode the first calm frame is the ready pose
+    (BoutSplitter.prime), so the jump is found; the live splitter still waits for the pause."""
+    sc = Script().hold(_stand(), 0.3).add(crouch(_stand()))
+    sc.add(make_fake_try(3, "R", seconds=4.0, idle_before=0.0, idle_after=2.0).points, "jump")
+
+    def has_jump(bouts):
+        return any(bt.t[0] <= sc.marks["jump"] + 0.2 < bt.t[-1] for bt in bouts)
+
+    assert not has_jump(_splitter_bouts(sc, prime=False))
+    assert has_jump(_splitter_bouts(sc, prime=True))
+
+    r = DemoRunner(tmp_path, mode="gesture", source="video")
+    for k in ["K", "0", "1", "ENTER", "4", "5", "ENTER", "2", "ENTER"]:
+        r.press(k)
+    for item in sc.items():
+        r.feed(item)
+    r.stream_ended()
+    docs = [json.loads(p.read_text(encoding="utf-8")) for p in r.saved]
+    assert [d["meta"]["task"] for d in docs] == [3]
+    assert docs[0]["meta"]["t0_stream_s"] < 0.5

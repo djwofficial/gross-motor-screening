@@ -979,15 +979,20 @@ def buttons(runner) -> list[Button]:
     st = c.state
     left: list[Button] = []
     right: list[Button] = []
+    can_load = bool(getattr(runner, "can_load_video", False))
     if st == "setup":
         left.append(Button(None, "Type with keyboard · Tab / Enter next", kind="label"))
         nxt = "Continue" if c.field == 2 else "Next"
+        if can_load:
+            right.append(Button("LOAD_VIDEO", "Load video"))
         right += [
             Button("ESC", "Quit", "Esc", "danger"),
             Button("ENTER", nxt, "Enter", "primary"),
         ]
     elif st == "readiness":
         left.append(Button(None, "Press F to toggle fullscreen", kind="label"))
+        if can_load:
+            right.append(Button("LOAD_VIDEO", "Load video", "O"))
         right += [
             Button("B", "Back", "B"),
             Button("N", "Next child", "N"),
@@ -1016,6 +1021,10 @@ def buttons(runner) -> list[Button]:
                 )
             )
             left.append(Button("0", "Auto", "0", "ghost"))
+        elif getattr(runner, "whole_video", False):
+            left.append(
+                Button(None, "VIDEO · ATTEMPTS SAVED WHEN IT ENDS", kind="label", colour=DIM)
+            )
         elif c.mode == "gesture":
             left.append(
                 Button(None, "OPEN HAND TO START · ARMS X TO STOP", kind="label", colour=DIM)
@@ -1047,6 +1056,8 @@ def buttons(runner) -> list[Button]:
             ]
         else:
             right += _idle_or_recording_buttons(c, st, show_pause=False)
+    if st in ("idle", "ready") and can_load:
+        right.insert(0, Button("LOAD_VIDEO", "Load video", "O"))
     if st in ("idle", "ready") and c.consent == 3 and getattr(runner, "microphone", None):
         enabled = runner.mic_enabled
         right.insert(
@@ -2941,6 +2952,8 @@ def run_window(
     paced: bool = False,
     title: str = WINDOW_TITLE,
     fullscreen: bool = True,
+    hold_in_setup: bool = False,
+    open_video=None,
 ):
     """Open the fullscreen window and run until Q (or the window is closed). Returns runner.saved.
 
@@ -2950,6 +2963,14 @@ def run_window(
     draw(runner) -> picture. Pose detection runs in a PoseWorker thread; this loop feeds every
     new frame to the Runner (in order), draws once, then handles keys and clicks. Pressing F
     (outside setup) toggles fullscreen vs normal window.
+
+    hold_in_setup (a recorded video): the clip is not read until the splash and the setup form
+    are done, so it starts from its first frame when the operator is ready. When it ends, the
+    runner's stream_ended() (if it has one) is called once.
+
+    open_video(path) -> (stream, (width, height)): with it, the Load video button (O) shows the
+    system's file dialog and the picked clip replaces the camera or the last video
+    (runner.use_video); it then plays like hold_in_setup.
     """
     import cv2
 
@@ -2972,18 +2993,42 @@ def run_window(
     set_mouse = getattr(cv2, "setMouseCallback", None)
     if set_mouse is not None:
         set_mouse(title, _mouse_handler(runner, clicks, cv2, splash))
-    worker = PoseWorker(stream, paced=paced)
+    worker = None if hold_in_setup else PoseWorker(stream, paced=paced)
+    ended_seen = False
+    runner.can_load_video = open_video is not None and hasattr(runner, "use_video")
     try:
         while not runner.quit:
-            for item in worker.take(wait_s=0.005):
+            if getattr(runner, "load_video_requested", False):
+                runner.load_video_requested = False
+                was_fs = is_fs and set_prop is not None and prop_fs is not None
+                if was_fs:  # a fullscreen window would hide the dialog
+                    set_prop(title, prop_fs, win_norm)
+                    cv2.waitKeyEx(1)
+                new = _load_video(runner, open_video)
+                if was_fs:
+                    set_prop(title, prop_fs, win_fs)
+                if new is not None:
+                    if worker is not None and not worker.stop():
+                        worker.stop(timeout=2.0)
+                    stream.close()
+                    stream, worker, ended_seen = new, None, False
+                    hold_in_setup, paced = True, True
+            if worker is None and not splash.active(_clock()) and runner.ctrl.state != "setup":
+                worker = PoseWorker(stream, paced=paced)
+            for item in worker.take(wait_s=0.005) if worker is not None else ():
                 runner.feed(item)
-            if worker.error is not None:
+            if worker is None:
+                pass
+            elif worker.error is not None:
                 runner.ctrl.message = (
                     f"Camera stopped ({worker.error}). Earlier tries are saved. Backspace if a "
                     "try is open, then Q; check the camera and restart with the same child code."
                 )
-            elif worker.ended and worker.items.empty():
+            elif worker.ended and worker.items.empty() and not ended_seen:
+                ended_seen = True
                 runner.ctrl.message = "The video ended. Press Q to quit."
+                if hasattr(runner, "stream_ended"):
+                    runner.stream_ended()
             now = _clock()
             picture = draw_splash(now - splash.since).img if splash.active(now) else draw(runner)
             cv2.imshow(title, picture)
@@ -3010,7 +3055,7 @@ def run_window(
             if cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
                 break
     finally:
-        stopped = worker.stop()
+        stopped = worker.stop() if worker is not None else True
         runner.close()
         stream.close()
         if not stopped:
@@ -3018,6 +3063,26 @@ def run_window(
         cv2.destroyAllWindows()
         set_size(*old_size)
     return runner.saved
+
+
+def _load_video(runner, open_video):
+    """Load video: the file dialog, then the clip opened; the new stream, or None."""
+    from app.video_picker import available, pick_video
+
+    if not available():
+        runner.ctrl.message = "No file dialog on this computer: start with --video clip.mp4."
+        return None
+    path = pick_video()
+    if path is None:
+        runner.ctrl.message = "No video picked."
+        return None
+    try:
+        stream, size = open_video(path)
+    except (OSError, RuntimeError) as exc:
+        runner.ctrl.message = f"Cannot open {path.name}: {exc}"
+        return None
+    runner.use_video(path, size)
+    return stream
 
 
 def _mouse_handler(runner, clicks: list, cv2, splash: _Splash | None = None):

@@ -102,6 +102,9 @@ class DemoRunner(Runner):
     def __init__(self, *args, hand=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.gesture_flow = self.ctrl.mode == "gesture"
+        # a recorded video in gesture mode: no palm or X; the whole clip is one recording that
+        # starts at its first frame (after setup) and is saved when the clip ends
+        self.whole_video = self.gesture_flow and self.source == "video"
         # app.screen hides the task/leg buttons in both
         self.auto_flow = self.ctrl.mode in ("auto", "gesture")
         self.preview: deque = deque()
@@ -160,7 +163,9 @@ class DemoRunner(Runner):
             want = "palm"
         elif c.state == "recording":
             want = "cross"
-        ev = self.gesture.update(pts, t, want, frame)
+        if self.whole_video:
+            want = None
+        ev = self.gesture.update(pts, t, want, frame) if want is not None else None
         if self.gesture.status == "no hand model" and not self._hand_note:
             self._hand_note = True
             c.message = "Hand model not available: raising one hand is enough to start."
@@ -378,6 +383,13 @@ class DemoRunner(Runner):
 
     def feed(self, item) -> None:
         now = item[0]
+        if self.whole_video and self.ctrl.state == "readiness":
+            self._apply(self.ctrl._readiness_key("ENTER"))
+            self._apply(self.ctrl._start("video"))
+            self.ctrl.message = (
+                "Playing the video: every attempt is detected; all are saved when it ends. "
+                "Backspace cancels."
+            )
         if self.preview and now <= self.preview[-1][0]:
             self.preview.clear()
             self._last_live = -1e9
@@ -490,6 +502,8 @@ class DemoRunner(Runner):
             self.rec_bouts, self.summary, self.intermezzo = [], None, None
             self.countdown_until = None
             self.splitter.restart()
+            if self.whole_video:
+                self.splitter.prime()
             self.gesture.reset()
 
     def _do_cancel(self):
@@ -499,6 +513,25 @@ class DemoRunner(Runner):
             self.rec_bouts, self.intermezzo = [], None
             self.live = self.detect = None
             self.splitter.restart()
+
+    def use_video(self, path, frame_size) -> None:
+        super().use_video(path, frame_size)
+        self.whole_video = self.gesture_flow
+        self._reset_presentation()
+        self.preview.clear()
+        self.live = self.result = self.detect = None
+        if self.gesture_flow:
+            self.splitter.reset()
+            self.gesture.reset()
+            self.rec_bouts, self.summary, self.intermezzo = [], None, None
+            self.preview_bouts.clear()
+            self.countdown_until = None
+
+    def stream_ended(self) -> None:
+        """The recorded video has no more frames: save the attempts of the whole clip."""
+        if self.whole_video and self.ctrl.state == "recording":
+            self._apply(self.ctrl._stop())
+            self.ctrl.message = f"The video ended. {self.ctrl.message} Press Q to quit."
 
     def close(self):
         super().close()
@@ -571,26 +604,39 @@ def run_demo(
     source="fake",
     view="camera",
     device="cpu",
+    open_video=None,
+    video_path=None,
 ):
     """Same window loop as app.ui.run_gui (app.screen.run_window), with the live score.
 
-    Gesture mode on a camera or video also starts the hand model (open-palm check) in its thread.
+    Gesture mode on a camera also starts the hand model (open-palm check) in its thread. A
+    recorded video is played at its own speed once setup is done, recorded as a whole (no palm
+    needed) and saved when it ends.
     """
     from app.screen import run_window
 
     hand = None
-    if mode == "gesture" and source != "fake":
+    if mode == "gesture" and source == "webcam":
         from live.gesture import HandChecker
 
         hand = HandChecker(device=device)
     runner = DemoRunner(out_dir, mode=mode, frame_size=frame_size, source=source, hand=hand)
+    if video_path is not None:
+        runner.use_video(video_path, frame_size)  # the child from its saved try, if any
     if sys.platform == "darwin" and source == "webcam":
         from app.microphone import MacMicrophone
 
         runner.microphone = MacMicrophone(stream.t0)
     runner.bundle_videos = True
     runner.capture_result_ui = True
-    return run_window(runner, stream, lambda r: draw_demo(r, view), paced=source == "fake")
+    return run_window(
+        runner,
+        stream,
+        lambda r: draw_demo(r, view),
+        paced=source in ("fake", "video"),
+        hold_in_setup=source == "video",
+        open_video=open_video,
+    )
 
 
 def main(argv=None) -> int:
@@ -616,20 +662,20 @@ def main(argv=None) -> int:
 
         args.camera = pick_camera()
 
+    from app.ui import _stream_size, video_opener
+
+    open_video = video_opener(args.pose_mode, args.device)
     if args.fake:
         from app.ui import FakeLoopStream
 
         stream, size, source = FakeLoopStream(), (1280, 720), "fake"
+    elif args.video:
+        (stream, size), source = open_video(args.video), "video"
     else:
-        import cv2
-
         from live.pose import PoseStream
 
-        source_arg = str(args.video) if args.video else args.camera
-        stream = PoseStream(source=source_arg, mode=args.pose_mode, device=args.device)
-        w = int(stream.cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 1280
-        h = int(stream.cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 720
-        size, source = (w, h), ("video" if args.video else "webcam")
+        stream = PoseStream(source=args.camera, mode=args.pose_mode, device=args.device)
+        size, source = _stream_size(stream), "webcam"
     saved = run_demo(
         stream,
         args.out,
@@ -638,8 +684,11 @@ def main(argv=None) -> int:
         source=source,
         view=args.view,
         device=args.device,
+        open_video=open_video,
+        video_path=args.video,
     )
-    print(f"{len(saved)} tries saved in {args.out}")
+    where = Path(saved[-1]).parent if saved else args.out
+    print(f"{len(saved)} tries saved in {where}")
     return 0
 
 

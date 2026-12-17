@@ -38,8 +38,10 @@ joined on Nov 22; the scoring itself is app.main.score_try, so rescore.py gives 
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import queue
+import shutil
 import sys
 import threading
 import time
@@ -117,6 +119,7 @@ class Controller:
     ("save", task, leg, corrected)  operator confirmed         ("video", on)   V pressed
     ("ready_ok",)                   readiness accepted         ("quit",)
     ("countdown",)                  open palm seen (gesture)   ("cancel_countdown",)
+    ("load_video",)                 Load video (O, or the button) picks a video file
     Space requests Stop without changing state; Y confirms, N/Esc dismisses the request.
     It never holds a score, so nothing it shows can contain one.
 
@@ -162,6 +165,11 @@ class Controller:
         self._last = (k, now)
         if self.stop_requested:
             return self._stop_confirmation_key(k)
+        if k in ("O", "LOAD_VIDEO"):
+            if self.state in ("readiness", "idle", "ready"):
+                return [("load_video",)]
+            self.message = "Finish this try first, then load a video."
+            return []
         if k == "H":
             if self.state in ("idle", "ready", "countdown", "recording"):
                 self.hide_ui = not self.hide_ui
@@ -205,6 +213,8 @@ class Controller:
     def _setup_key(self, k: str) -> list[tuple]:
         if k == "ESC":
             return [("quit",)]
+        if k == "LOAD_VIDEO":  # the button only: typed letters go into the form
+            return [("load_video",)]
         if k in ("CONSENT_1", "CONSENT_2", "CONSENT_3"):
             self.form[2], self.field = k[-1], 2
             self.message = "Consent selected from the signed form. Enter continues."
@@ -536,6 +546,8 @@ class Runner:
         self._ui_frame_log: deque[tuple[float, float, bytes]] = deque()
         self._ui_tries: dict[int, _TryUI] = {}
         self.capture_result_ui = False  # enabled by the demo window loop
+        self.can_load_video = False  # app.screen.run_window sets it when it can open a video
+        self.load_video_requested = False  # Load video pressed; run_window shows the dialog
         self.bundle_videos: bool = False
         self._bundle_queue: queue.Queue | None = None
         self._bundle_thread: threading.Thread | None = None
@@ -552,6 +564,8 @@ class Runner:
         from live.quality import MAX_BODY_FRAC, check
 
         t, kp26, sc26, frame = item
+        if self.source == "video" and self.ctrl.state == "readiness":
+            self._apply(self.ctrl._readiness_key("ENTER"))  # a video plays at once
         last_t = self.hist[-1][0] if self.hist else (self.pre[-1][0] if self.pre else None)
         if last_t is not None and t <= last_t:  # the clock went back (a new clip): start over
             self.hist.clear()
@@ -747,14 +761,94 @@ class Runner:
     def _do_quit(self):
         self.quit = True
 
+    def _do_load_video(self):
+        if self.can_load_video:
+            self.load_video_requested = True
+        else:
+            self.ctrl.message = "Loading a video needs the camera or video window."
+
+    def use_video(self, path, frame_size) -> None:
+        """A video picked with Load video replaces the camera (or the last video) and plays at once.
+
+        The child comes from the saved try next to the clip (<name>/raw.mp4 + <name>.json, as
+        app.session bundles it), else it is the child already entered. Only when neither is known
+        does the setup form open; the clip then plays once the form is done. Tries from a video
+        are saved in <out>/<clip name>_new (e.g. K03_task3_try2_L_new), never next to the live
+        tries of the same child; loading the same clip again replaces that folder when the new
+        tries are saved (so a cancelled run keeps the old ones).
+        """
+        from live.segment import Segmenter
+        from live.start_area import load as load_start_area
+        from live.track import ChildTracker
+
+        self._stop_microphone(keep=False)
+        if self.microphone is not None:  # the room's microphone does not belong to a video
+            self.microphone.close()
+        self.microphone, self.mic_enabled, self.mic_error = None, False, None
+        self.source = "video"
+        self.video_name = video_name(path)
+        self.frame_size = tuple(frame_size)
+        self.start_area = load_start_area(
+            self.out_dir / "start_area.json", frame_size=self.frame_size
+        ) or load_start_area(frame_size=self.frame_size)
+        self.seg = Segmenter(start_area=self.start_area)
+        self.tracker = ChildTracker(self.frame_size)
+        self.hist.clear()
+        self.pre.clear()
+        self._frame_log.clear()
+        self.last_points, self.last_index, self.last_frame = None, None, None
+        self.last_people = np.zeros((0, 25, 3), np.float32)
+        c = self.ctrl
+        child = child_from_video(path)
+        if child is None and c.state != "setup" and c.child is not None:
+            child = (c.child, c.age, c.consent)
+        if c.state != "setup":
+            c._new_form()
+        name = self.video_name
+        if child is not None:
+            c.form = [str(v) for v in child]
+            self._apply(c._finish_setup())
+        if c.state == "setup":
+            c.message = f"Video {name} loaded. Enter the child, then it plays."
+        else:
+            c.message = f"Video {name} · child {c.child}: playing; saved in {name}{NEW_SUFFIX} when it ends."
+
+    def session_dir(self) -> Path:
+        """Where tries are saved: <out>, or <out>/<clip name>_new for a video file."""
+        if self.source != "video":
+            return self.out_dir
+        return self.out_dir / f"{getattr(self, 'video_name', None) or 'video'}{NEW_SUFFIX}"
+
+    def _replace_old_video_tries(self) -> None:
+        """First save from a video: the earlier result of the same clip (its _new folder) goes,
+        so the folder holds only this run. Only a <out>/<name>_new folder is ever removed."""
+        self._replace_pending = False
+        s = self.session
+        folder = s.out_dir
+        if folder.parent != self.out_dir or not folder.name.endswith(NEW_SUFFIX):
+            return
+        self._flush_bundles()  # the last run's videos may still be written into it
+        if any(folder.iterdir()):
+            shutil.rmtree(folder)
+        fresh = Session(
+            folder,
+            child=s.child,
+            age_months=s.age_months,
+            video=s.video,
+            consent_level=s.consent_level,
+        )
+        fresh.export_predictions = s.export_predictions
+        self.session = fresh
+
     def _do_child(self, code, age, consent):
         self._flush_ui_tries()
         self.mic_enabled = False
         self.mic_error = None
         self.session = Session(
-            self.out_dir, child=code, age_months=age, video=False, consent_level=consent
+            self.session_dir(), child=code, age_months=age, video=False, consent_level=consent
         )
         self.session.export_predictions = self.show_score
+        self._replace_pending = self.source == "video"
         self.hist.clear()
         self._frame_log.clear()
         self._ui_frame_log.clear()
@@ -801,8 +895,8 @@ class Runner:
         """One recorder per try, only when the parent ticked consent level 3."""
         self._close_video(keep=False)  # a left-over recorder is never kept
         self.video_error = None
-        if self.session is None or self.session.consent_level != 3:
-            return
+        if self.session is None or self.session.consent_level != 3 or self.source == "video":
+            return  # a video file is not recorded again
         from live.video_writer import TryVideoRecorder
 
         fps = self.fps()
@@ -1037,6 +1131,8 @@ class Runner:
 
         if self.session is None:
             return None
+        if getattr(self, "_replace_pending", False):
+            self._replace_old_video_tries()
         tr = p["tr"]
         gt, gl, gc = p["guess"]
         try:
@@ -1202,7 +1298,7 @@ class PoseWorker:
     frame is being detected. Every item is kept, in order (none are dropped), and handed to the
     window with take(). An OSError from the stream (e.g. no camera frame for 5 s) is kept in
     .error; .ended is True once the stream has no more frames. paced=True plays a fake stream
-    (which answers instantly) at the speed of its own time stamps.
+    (which answers instantly) or a video file at the speed of its own time stamps.
     """
 
     def __init__(self, stream, paced: bool = False, max_items: int = 8):
@@ -1221,8 +1317,9 @@ class PoseWorker:
                 item = self.stream.read()
                 if item is None:
                     break
-                if self.paced:  # fake frames come instantly: play them in real time
-                    t_first = item[0] if t_first is None else t_first
+                if self.paced:  # play fake frames and video files at their own speed
+                    if t_first is None:  # the clock starts at the first frame (after model load)
+                        t_first, t_start = item[0], time.monotonic()
                     wait = (item[0] - t_first) - (time.monotonic() - t_start)
                     if wait > 0 and self._stop.wait(wait):
                         break
@@ -1255,7 +1352,73 @@ class PoseWorker:
         return not self.thread.is_alive()
 
 
-def run_gui(stream, out_dir, mode="auto", view="stick", frame_size=(1280, 720), source="fake"):
+NEW_SUFFIX = "_new"  # tries made from a video go to <out>/<clip name>_new, apart from live ones
+
+
+def video_name(path) -> str:
+    """The name of a clip: its saved try (folder of raw.mp4) or the file name without extension."""
+    path = Path(path)
+    return path.parent.name if path.name == "raw.mp4" and path.parent.name else path.stem
+
+
+def child_from_video(path) -> tuple[str, int, int] | None:
+    """(child, age_months, consent_level) of a saved try's clip (<name>/raw.mp4 next to
+    <name>.json, as app.session bundles it), or None."""
+    folder = Path(path).parent
+    if not folder.name:
+        return None
+    record = folder.with_suffix(".json")
+    if not record.is_file():
+        return None
+    try:
+        meta = json.loads(record.read_text(encoding="utf-8"))["meta"]
+        return str(meta["child"]), int(meta["age_months"]), int(meta["consent_level"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _stream_size(stream) -> tuple[int, int]:
+    import cv2
+
+    w = int(stream.cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 1280
+    h = int(stream.cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 720
+    return w, h
+
+
+# Recorded clips: the person detector runs on every frame (same points as without focus).
+# 3 is about twice as fast but changed a score on 1 of 4 clips checked (2026-12-17): demo only.
+VIDEO_DETECT_EVERY = 1
+
+
+def video_opener(pose_mode: str, device: str, detect_every: int = VIDEO_DETECT_EVERY):
+    """open_video(path) -> (PoseStream, (width, height)) for the Load video button."""
+
+    def open_video(path):
+        from live.pose import PoseStream
+
+        # focus: pose only for the locked child, so a clip with bystanders plays at its speed
+        stream = PoseStream(
+            source=str(path),
+            mode=pose_mode,
+            device=device,
+            focus=True,
+            detect_every=detect_every,
+        )
+        return stream, _stream_size(stream)
+
+    return open_video
+
+
+def run_gui(
+    stream,
+    out_dir,
+    mode="auto",
+    view="stick",
+    frame_size=(1280, 720),
+    source="fake",
+    open_video=None,
+    video_path=None,
+):
     """Open the window and run until Q. Every try is saved the moment Enter is pressed.
 
     The window loop is app.screen.run_window (shared with app.demo): pose detection runs in a
@@ -1265,8 +1428,17 @@ def run_gui(stream, out_dir, mode="auto", view="stick", frame_size=(1280, 720), 
     from app.screen import run_window
 
     runner = Runner(out_dir, mode=mode, frame_size=frame_size, source=source)
+    if video_path is not None:
+        runner.use_video(video_path, frame_size)  # the child from its saved try, if any
     runner.bundle_videos = True
-    return run_window(runner, stream, lambda r: draw_screen(r, view), paced=source == "fake")
+    return run_window(
+        runner,
+        stream,
+        lambda r: draw_screen(r, view),
+        paced=source in ("fake", "video"),
+        hold_in_setup=source == "video",
+        open_video=open_video,
+    )
 
 
 def main(argv=None) -> int:
@@ -1296,6 +1468,12 @@ def main(argv=None) -> int:
     )
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT_DIR)
     ap.add_argument(
+        "--video-detect-every",
+        type=int,
+        default=VIDEO_DETECT_EVERY,
+        help="videos: person detector on every n-th frame; 3 plays faster but can change scores",
+    )
+    ap.add_argument(
         "--show-score",
         action="store_true",
         help="camera picture with points, live score while recording, summary after Enter "
@@ -1306,18 +1484,16 @@ def main(argv=None) -> int:
     if mode == "gesture" and not args.show_score:
         ap.error("--mode gesture needs --show-score (it is the app.demo flow)")
 
+    open_video = video_opener(args.pose_mode, args.device, max(1, args.video_detect_every))
     if args.fake:
         stream, size, source = FakeLoopStream(), (1280, 720), "fake"
+    elif args.video:
+        (stream, size), source = open_video(args.video), "video"
     else:
-        import cv2
-
         from live.pose import PoseStream
 
-        source_arg = str(args.video) if args.video else args.camera
-        stream = PoseStream(source=source_arg, mode=args.pose_mode, device=args.device)
-        w = int(stream.cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 1280
-        h = int(stream.cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 720
-        size, source = (w, h), ("video" if args.video else "webcam")
+        stream = PoseStream(source=args.camera, mode=args.pose_mode, device=args.device)
+        size, source = _stream_size(stream), "webcam"
     if args.show_score:
         from app.demo import run_demo
 
@@ -1329,6 +1505,8 @@ def main(argv=None) -> int:
             source=source,
             view=args.view or "camera",
             device=args.device,
+            open_video=open_video,
+            video_path=args.video,
         )
     else:
         saved = run_gui(
@@ -1338,8 +1516,11 @@ def main(argv=None) -> int:
             view=args.view or "stick",
             frame_size=size,
             source=source,
+            open_video=open_video,
+            video_path=args.video,
         )
-    print(f"{len(saved)} tries saved in {args.out}")
+    where = Path(saved[-1]).parent if saved else args.out
+    print(f"{len(saved)} tries saved in {where}")
     return 0
 
 

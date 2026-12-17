@@ -32,16 +32,46 @@ from live.convert import HALPE_TO_BODY25
 _SHUTDOWN_TIMEOUT_S = 2.0
 
 
+def _iou(box: np.ndarray, boxes: np.ndarray) -> np.ndarray:
+    """Overlap (intersection over union) of one x1, y1, x2, y2 box with each of boxes (N, 4)."""
+    x1, y1 = np.maximum(box[0], boxes[:, 0]), np.maximum(box[1], boxes[:, 1])
+    x2, y2 = np.minimum(box[2], boxes[:, 2]), np.minimum(box[3], boxes[:, 3])
+    inter = np.clip(x2 - x1, 0, None) * np.clip(y2 - y1, 0, None)
+    area = (box[2] - box[0]) * (box[3] - box[1])
+    areas = (boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])
+    return inter / np.maximum(area + areas - inter, 1e-9)
+
+
 class PoseStream:
     """Unmirrored frames, with camera acquisition independent of pose inference.
 
     Cameras keep one latest frame; recorded files decode every frame in media time.
     The model is initialized lazily, including when a benchmark accesses ``model``.
     Disable OS auto-framing manually before a session; OpenCV has no portable toggle.
+
+    focus=True (recorded clips with bystanders, Daryn 2026-12-17): the pose model runs only on
+    the child once the child is locked (live.track.ChildTracker rules), not on everyone the
+    detector finds, so a crowded clip costs about as much as one person. read() then returns that
+    one person; while there is no lock (first frame, child lost) it returns everyone as before.
+    detect_every=n (with focus): the person detector runs on every n-th frame only; in between
+    the child's box is the box of the last pose, a little larger. n=1 gives the same points as
+    without focus; n=3 moved them by 0.01 torso lengths (median; 0.05 at the 95th percentile)
+    on one crowded 1280x720 clip at twice the speed, and changed the score of 1 of 4 clips
+    (2026-12-17), so it is for demos, not for re-testing the model.
     """
 
+    FOCUS_MIN_IOU = 0.3  # guess: the child's box in the next frame overlaps the last one this much
+    FOCUS_BOX_MARGIN = 0.15  # between detections: the last pose's box, grown by this per side
+    FOCUS_MIN_POINT_SCORE = 0.3
+
     def __init__(
-        self, source=0, mode: str = "balanced", device: str = "cuda", backend: str = "onnxruntime"
+        self,
+        source=0,
+        mode: str = "balanced",
+        device: str = "cuda",
+        backend: str = "onnxruntime",
+        focus: bool = False,
+        detect_every: int = 1,
     ):
         if isinstance(source, (int, np.integer)) and source < 0:
             raise ValueError("Camera index must be zero or greater")
@@ -67,6 +97,12 @@ class PoseStream:
         self._fps_anchor = None
         self._last_video_t = None
         self.used_fps_fallback = False
+        self._focus = bool(focus)
+        self._detect_every = max(1, int(detect_every))
+        self._focus_tracker = None
+        self._focus_box = None
+        self._focus_pose_box = None
+        self._focus_frames = 0
         self.cap = cv2.VideoCapture(int(source) if self._camera else os.fspath(source))
         self.t0 = time.perf_counter()
         try:
@@ -219,7 +255,7 @@ class PoseStream:
                     self.close()
                     return None
                 t = self._video_timestamp()
-            keypoints, scores = model(frame)
+            keypoints, scores = self._focused(model, frame, t) if self._focus else model(frame)
             keypoints = np.asarray(keypoints, dtype=np.float32).reshape(-1, 26, 2)
             scores = np.asarray(scores, dtype=np.float32).reshape(-1, 26)
             if keypoints.shape[:-1] != scores.shape:
@@ -228,6 +264,44 @@ class PoseStream:
         except BaseException as exc:
             self._close_after_error(exc)
             raise
+
+    def _focused(self, model, frame, t):
+        """Pose for the locked child only; for everyone while there is no lock."""
+        from live.convert import halpe_to_body25
+        from live.track import ChildTracker
+
+        if self._focus_tracker is None:
+            self._focus_tracker = ChildTracker((frame.shape[1], frame.shape[0]))
+        self._focus_frames += 1
+        detect = self._focus_pose_box is None or self._focus_frames % self._detect_every == 0
+        if detect:
+            boxes = np.asarray(model.det_model(frame), dtype=np.float32).reshape(-1, 4)
+            chosen = None
+            if self._focus_box is not None and len(boxes):
+                overlap = _iou(self._focus_box, boxes)
+                best = int(np.argmax(overlap))
+                if overlap[best] >= self.FOCUS_MIN_IOU:
+                    chosen = best
+            use = boxes if chosen is None else boxes[chosen : chosen + 1]
+        else:
+            use = self._focus_pose_box[None]
+        keypoints, scores = model.pose_model(frame, bboxes=use)
+        keypoints = np.asarray(keypoints, dtype=np.float32).reshape(-1, 26, 2)
+        scores = np.asarray(scores, dtype=np.float32).reshape(-1, 26)
+        i = self._focus_tracker.update(halpe_to_body25(keypoints, scores), t) if len(use) else None
+        self._focus_box = None if i is None else use[i].copy()
+        self._focus_pose_box = None
+        if i is not None and self._detect_every > 1:
+            good = keypoints[i][scores[i] >= self.FOCUS_MIN_POINT_SCORE]
+            if len(good) >= 8:
+                (x1, y1), (x2, y2) = good.min(axis=0), good.max(axis=0)
+                mx, my = (x2 - x1) * self.FOCUS_BOX_MARGIN, (y2 - y1) * self.FOCUS_BOX_MARGIN
+                h, w = frame.shape[:2]
+                self._focus_pose_box = np.array(
+                    [max(0, x1 - mx), max(0, y1 - my), min(w, x2 + mx), min(h, y2 + my)],
+                    dtype=np.float32,
+                )
+        return keypoints, scores
 
     def close(self):
         self._closed = True

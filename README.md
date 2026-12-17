@@ -76,6 +76,14 @@ How the window works:
 - **crossed arms (X)** stops it and every attempt is saved as its own try
 - Space starts/stops by hand, every key is also a button at the bottom
 
+Recorded video instead of the camera: click **Load video** (or O) in the window, or double-click
+`Open Video.command` / `Open Video.bat`. The clip plays and records at once, like a live session:
+every attempt gets its card, no palm or X needed, and all attempts are saved when it ends. The
+child comes from the saved try next to the clip (`<name>/raw.mp4` + `<name>.json`), else it is the
+child already entered; only when neither is known does the form open first. Tries from a video go
+to `<out>/<clip>_new/` (e.g. `K03_task3_try2_L_new/`), apart from the live tries; the dashboard lists
+it as its own run. Loading the same clip again replaces that folder once the new tries are saved.
+
 From the terminal:
 
 ```bash
@@ -83,6 +91,7 @@ From the terminal:
 python -m app.ui --camera 0 --device cpu --pose-mode lightweight --show-score   # Mac
 python -m app.ui --camera 0 --device cuda --show-score                          # Windows
 
+python -m app.ui --video clip.mp4 --device cpu --pose-mode lightweight --show-score   # a recorded clip
 python -m app.ui --camera 0            # testing mode, no score on screen
 python -m app.demo --fake              # no webcam needed
 python -m app.main --fake              # whole pipeline once on a fake try
