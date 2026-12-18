@@ -1538,9 +1538,7 @@ def _video(cv: Canvas, runner, view: str, now: float, a: _Anim | None = None) ->
                 a.cam_key = key
     else:
         np.copyto(area, _backdrop())
-    if runner.ctrl.state in ("readiness", "idle", "ready", "countdown") and not _ui_hidden(
-        runner.ctrl
-    ):
+    if _show_floor_plate(runner):
         _floor_plate(cv, runner, now)
     if runner.last_points is not None:
         pts = runner.last_points.copy()
@@ -2091,6 +2089,19 @@ def _task_content(runner, show_score: bool) -> tuple | None:
     if live and live.get("task") and "score" in live:
         return int(live["task"]), c.preset_leg or live.get("leg"), "Detected", ACCENT
     return None, None, "Detecting…", ACCENT
+
+
+def _show_floor_plate(runner) -> bool:
+    """The start-area plate shows while waiting for an attempt. A video is one long recording,
+    so there it shows between attempts (no attempt in progress), like live between recordings."""
+    c = runner.ctrl
+    if _ui_hidden(c):
+        return False
+    if c.state in ("readiness", "idle", "ready", "countdown"):
+        return True
+    return (
+        c.state == "recording" and getattr(runner, "whole_video", False) and not _in_attempt(runner)
+    )
 
 
 def _in_attempt(runner) -> bool:

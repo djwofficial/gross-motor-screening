@@ -237,3 +237,22 @@ def test_loading_the_same_clip_again_replaces_its_new_folder(tmp_path, monkeypat
     rows = (folder / "log.csv").read_text(encoding="utf-8").strip().splitlines()
     assert len(rows) == 2  # header + this run's one try
     assert not any(p.name.startswith("K03_task") for p in out.iterdir() if p.is_file())
+
+
+def test_floor_plate_shows_between_attempts_while_a_video_plays(tmp_path):
+    """A video is one long recording: the start-area plate still shows while no attempt is in
+    progress (as live between recordings), and hides during an attempt. Live recording: hidden."""
+    r = DemoRunner(tmp_path, mode="gesture", source="video")
+    for k in SETUP_KEYS:
+        r.press(k)
+    r.ctrl.state = "recording"
+    assert screen._show_floor_plate(r)
+    r.splitter.cur = [(0.0, None, None)]  # an attempt in progress
+    assert not screen._show_floor_plate(r)
+    live = DemoRunner(tmp_path / "live", mode="gesture", source="webcam")
+    for k in SETUP_KEYS:
+        live.press(k)
+    live.ctrl.state = "recording"
+    assert not screen._show_floor_plate(live)
+    live.ctrl.state = "idle"
+    assert screen._show_floor_plate(live)
