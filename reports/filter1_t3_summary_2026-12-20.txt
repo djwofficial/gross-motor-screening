@@ -1,0 +1,85 @@
+Filter 1 of task 3: views to drop (glitched or feet out of frame). A list only, nothing was
+removed or changed.
+Verdicts: 180 views, 45 children: 65 drop (glitch 47, partial 18), 115 keep (fine 106, minor 9); corrected: B113_GMS_3_2_2, B113_GMS_3_2_3
+
+STEP 0 the round 2 model on the 60 round 3 views (glitch_al_r2_predictions_2026-12-20.csv, no refit)
+  drop vs keep: AUC 0.95; 8 drops
+    P(any)                0.0-0.2  0.2-0.4  0.4-0.6  0.6-0.8  0.8-1.0
+    glitch or partial           0        0        2        5        1
+    minor                       1        2        5        1        0
+    fine                       32        6        4        0        1
+
+STEP 1 final model, all 180 views, leave one child out
+  P(person): right 155 of 177 (88%; always no 71%), caught 39 of 51, false alarms 10, AUC 0.95
+    weights: bad_share +0.85, overlap_share +0.58, far_share +1.11, bad_elsewhere +1.13
+  P(pose): right 165 of 177 (93%; always no 94%), caught 1 of 11, false alarms 2, AUC 0.83
+    weights: pose_share -0.44, low_conf_share +0.77, low_conf_elsewhere +0.66
+  P(any), drop vs keep: right 148 of 180 (82%; always keep 64%), AUC 0.89
+    P(any)                         0.0-0.2     0.2-0.4     0.4-0.6     0.6-0.8     0.8-1.0
+    glitched / views            10/101 10%    6/18 33%    9/13 69%   14/20 70%   26/28 93%
+
+  cutoffs on P(any), out-of-fold on the labelled views; right part: the old model on the
+  round 3 views only (never used to fit it)
+    cutoff   dropped  true  precision  recall   | dropped  true  precision  recall
+    0.4           61    49       0.80    0.75   |      19     8       0.42    1.00
+    0.5           55    44       0.80    0.68   |      15     7       0.47    0.88
+    0.6           48    40       0.83    0.62   |       8     6       0.75    0.75
+    0.7           42    36       0.86    0.55   |       8     6       0.75    0.75
+  chosen: 0.4 = the lowest cutoff with precision >= 0.8 (a lower cutoff catches more)
+  caution: without B214 and B113, the children with the most drops, precision at 0.4 is 26 of 37 (0.70)
+  still wrong at 0.4 (28):
+    B013_GMS_3_6_2: fine, P(person) 0.04, P(pose) 0.65, P(any) 0.66
+    B016_GMS_3_1_1: fine, P(person) 0.69, P(pose) 0.02, P(any) 0.70
+    B019_GMS_3_5_3: fine, P(person) 0.71, P(pose) 0.01, P(any) 0.71
+    B025_GMS_3_4_1: p-mid [person], P(person) 0.08, P(pose) 0.01, P(any) 0.09
+    B026_GMS_3_5_3: glitch [person], P(person) 0.17, P(pose) 0.04, P(any) 0.20
+    B031_GMS_3_2_2: p-mid [person], P(person) 0.22, P(pose) 0.03, P(any) 0.24
+    B031_GMS_3_2_3: fine, P(person) 0.61, P(pose) 0.03, P(any) 0.62
+    B111_GMS_3_2_3: glitch [person], P(person) 0.17, P(pose) 0.02, P(any) 0.18
+    B113_GMS_3_2_1: fine, P(person) 1.00, P(pose) 0.02, P(any) 1.00
+    B120_GMS_3_1_2: fine, P(person) 0.89, P(pose) 0.02, P(any) 0.89
+    B126_GMS_3_2_1: minor, P(person) 0.77, P(pose) 0.01, P(any) 0.77
+    B159_GMS_3_2_1: fine, P(person) 0.55, P(pose) 0.02, P(any) 0.56
+    B159_GMS_3_2_2: glitch [other], P(person) 0.35, P(pose) 0.02, P(any) 0.36
+    B196_GMS_3_1_1: p-end [unspecified], P(person) 0.07, P(pose) 0.01, P(any) 0.09
+    B207_GMS_3_1_1: glitch [pose], P(person) 0.04, P(pose) 0.17, P(any) 0.20
+    B207_GMS_3_1_2: glitch [pose], P(person) 0.05, P(pose) 0.12, P(any) 0.16
+    B211_GMS_3_2_1: p-end [pose], P(person) 0.04, P(pose) 0.29, P(any) 0.32
+    B211_GMS_3_2_2: p-end [pose], P(person) 0.04, P(pose) 0.22, P(any) 0.26
+    B211_GMS_3_2_3: p-end [pose], P(person) 0.05, P(pose) 0.05, P(any) 0.09
+    B222_GMS_3_2_3: glitch [pose], P(person) 0.04, P(pose) 0.17, P(any) 0.20
+    B225_GMS_3_2_3: minor, P(person) 0.50, P(pose) 0.03, P(any) 0.52
+    B225_GMS_3_4_3: fine, P(person) 0.54, P(pose) 0.01, P(any) 0.55
+    B236_GMS_3_1_1: fine, P(person) 0.09, P(pose) 0.43, P(any) 0.48
+    B248_GMS_3_2_3: p-end [pose], P(person) 0.04, P(pose) 0.02, P(any) 0.06
+    B299_GMS_3_1_2: glitch [person], P(person) 0.04, P(pose) 0.02, P(any) 0.06
+    B299_GMS_3_1_3: fine, P(person) 0.72, P(pose) 0.01, P(any) 0.72
+    B317_GMS_3_1_1: p-start [unspecified], P(person) 0.05, P(pose) 0.01, P(any) 0.06
+    B374_GMS_3_1_3: p-end [pose], P(person) 0.04, P(pose) 0.02, P(any) 0.06
+
+STEP 2 filter 1 on all 1098 task 3 views (glitch: P(any) >= 0.4 or your verdict; outframe: both
+  ankles with score >= 0.3 in under 70% of the frames)
+                              total     cam1  cam2  cam3   Bad  Good Perf.
+  glitch only                    82       25    19    38    31     8    43
+  outframe only                 202       84    61    57    18    37   147
+  both                           27       11     8     8     9     5    13
+  DROPPED                       311      120    88   103    58    50   203
+  all measured views           1096      366   364   366   179   212   705
+  glitch by your verdict         65       21    19    25    35     9    21
+  glitch by the model            44       15     8    21     5     4    35
+  dropped share 28%; per expert label Bad 32%, Good 24%, Perfect 29%
+  views you called fine or minor that go anyway as outframe: 34
+  outframe with ankle score > 0.1, the rule t3_suspects.py really uses: 190 views instead of 229; dropped in total would be 278 instead of 311
+  under 30 frames, not measured and not in the list (the model already leaves them out): B159_GMS_3_1_2, B159_GMS_3_3_2
+  attempts (366) that lose
+    0 views:  173   (Bad / Good / Perfect 30 / 38 / 105)
+    1 views:  105   (Bad / Good / Perfect 13 / 18 / 74)
+    2 views:   58   (Bad / Good / Perfect 6 / 13 / 39)
+    3 views:   30   (Bad / Good / Perfect 11 / 2 / 17)
+    no view left, counting the two short files: 30; children with no view left: 3
+
+  estimated glitched (glitch or partial) views in all 1096: about 189 (17%), rough range 143 to 249 (13% to 23%)
+    = 65 you marked + for the 916 unlabelled views the share of drops among your
+    verdicts in the same P(any) bin; range = 95% when the children are redrawn. The reviewed
+    attempts were not picked at random, which the range does not cover.
+    the filter lists 109 for glitch
