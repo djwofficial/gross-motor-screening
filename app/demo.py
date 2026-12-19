@@ -88,6 +88,10 @@ def _result_probabilities(task, clues, confidence):
         return None
 
 
+# keys that still work once a loaded video is over (the rest would wait for frames forever)
+VIDEO_DONE_KEYS = ("O", "LOAD_VIDEO", "Q", "H")
+
+
 class DemoRunner(Runner):
     """Runner plus a live score during recording and the result of the last saved try.
 
@@ -98,6 +102,7 @@ class DemoRunner(Runner):
     """
 
     show_score = True
+    _video_ending = False  # stream_ended is stopping the recording (not the operator)
 
     def __init__(self, *args, hand=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -382,6 +387,8 @@ class DemoRunner(Runner):
         self.seg.reset()
 
     def feed(self, item) -> None:
+        if self.video_done:  # stopped or cancelled: the rest of the clip is not shown
+            return
         now = item[0]
         if self.whole_video and self.ctrl.state == "readiness":
             self._apply(self.ctrl._readiness_key("ENTER"))
@@ -468,8 +475,13 @@ class DemoRunner(Runner):
             self.live = {"error": f"no live score yet: {e}"}
 
     def press(self, k: str | None, now: float | None = None) -> None:
+        if self.video_done and k is not None and k not in VIDEO_DONE_KEYS:
+            self.ctrl.message = self._video_done_message()  # no Start, Back or Next child here
+            return
         previous = self.ctrl.preset_task, self.ctrl.preset_leg
         super().press(k, now)
+        if self.whole_video and self.ctrl.stop_requested:
+            self.ctrl.message = "Stop the video? Y stops and saves what was found; N keeps playing."
         if (self.ctrl.preset_task, self.ctrl.preset_leg) != previous:
             self._last_live = -1e9
             if self.ctrl.preset_task is not None:
@@ -513,6 +525,28 @@ class DemoRunner(Runner):
             self.rec_bouts, self.intermezzo = [], None
             self.live = self.detect = None
             self.splitter.restart()
+        if self.whole_video:
+            self._video_over("cancelled")
+
+    def _video_over(self, how: str) -> None:
+        """The loaded video is over (ended, stopped, cancelled): say what was saved and where."""
+        rows = [] if how == "cancelled" else (self.summary or {}).get("rows", [])
+        self.video_done, self.video_saved = how, len(rows)
+        self.ctrl.message = self._video_done_message()
+
+    def _video_done_message(self) -> str:
+        head = {"ended": "The video ended", "stopped": "Video stopped"}.get(
+            self.video_done, "Video cancelled"
+        )
+        n = self.video_saved
+        if n:
+            what = f"{n} attempt{'' if n == 1 else 's'} saved in {self.session_dir().name}"
+        elif self.video_done == "cancelled":
+            what = "nothing saved"
+        else:
+            what = "no attempt found, nothing saved"
+        nxt = "O loads another video, Q quits" if self.can_load_video else "Press Q to quit"
+        return f"{head}: {what}. {nxt}."
 
     def use_video(self, path, frame_size) -> None:
         super().use_video(path, frame_size)
@@ -530,8 +564,11 @@ class DemoRunner(Runner):
     def stream_ended(self) -> None:
         """The recorded video has no more frames: save the attempts of the whole clip."""
         if self.whole_video and self.ctrl.state == "recording":
-            self._apply(self.ctrl._stop())
-            self.ctrl.message = f"The video ended. {self.ctrl.message} Press Q to quit."
+            self._video_ending = True
+            try:
+                self._apply(self.ctrl._stop())
+            finally:
+                self._video_ending = False
 
     def close(self):
         super().close()
@@ -541,6 +578,8 @@ class DemoRunner(Runner):
     def _do_stop(self):
         if self.gesture_flow:
             self._finish_recording()
+            if self.whole_video:
+                self._video_over("ended" if self._video_ending else "stopped")
             return
         super()._do_stop()
         c = self.ctrl

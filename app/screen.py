@@ -971,7 +971,7 @@ def buttons(runner) -> list[Button]:
     """Bottom keyboard strip for the current state. Pure: the same Runner gives the same items."""
     c = runner.ctrl
     if c.stop_requested:
-        return _stop_buttons()
+        return _stop_buttons(bool(getattr(runner, "whole_video", False)))
     if _ui_hidden(c):
         right = [Button("H", "Show UI", "H", "ghost")]
         _place([], right, 12)
@@ -980,7 +980,18 @@ def buttons(runner) -> list[Button]:
     left: list[Button] = []
     right: list[Button] = []
     can_load = bool(getattr(runner, "can_load_video", False))
-    if st == "setup":
+    done = getattr(runner, "video_done", None) if st == "idle" else None
+    if done:  # the loaded video is over: only another video or quit make sense
+        n = int(getattr(runner, "video_saved", 0))
+        saved = f"{n} ATTEMPT{'' if n == 1 else 'S'} SAVED" if n else "NOTHING SAVED"
+        left.append(Button(None, f"VIDEO {done.upper()} · {saved}", kind="label", colour=DIM))
+        right.append(Button("H", "Hide UI", "H"))
+        if can_load:
+            right.append(Button("Q", "Quit", "Q", "danger"))
+            right.append(Button("LOAD_VIDEO", "Load video", "O", "primary"))
+        else:
+            right.append(Button("Q", "Quit", "Q", "primary", RED))
+    elif st == "setup":
         left.append(Button(None, "Type with keyboard · Tab / Enter next", kind="label"))
         nxt = "Continue" if c.field == 2 else "Next"
         if can_load:
@@ -1056,7 +1067,7 @@ def buttons(runner) -> list[Button]:
             ]
         else:
             right += _idle_or_recording_buttons(c, st, show_pause=False)
-    if st in ("idle", "ready") and can_load:
+    if st in ("idle", "ready") and can_load and not done:
         right.insert(0, Button("LOAD_VIDEO", "Load video", "O"))
     if st in ("idle", "ready") and c.consent == 3 and getattr(runner, "microphone", None):
         enabled = runner.mic_enabled
@@ -1423,7 +1434,6 @@ def ankles_on_plate(runner, quad: np.ndarray | None = None) -> bool:
 
 def _floor_plate(cv: Canvas, runner, now: float) -> None:
     """The start area as a fake-3D plate lying on the floor (+ the ~50 % height guide)."""
-    from live.start_area import standing_guide_lines
 
     quad = plate_quad(runner)
     if quad[2, 0] - quad[3, 0] < 8 or quad[2, 1] - quad[0, 1] < 4:
@@ -1475,9 +1485,12 @@ def _floor_plate(cv: Canvas, runner, now: float) -> None:
     label = "Start area" if custom else "Start area (guide)"
     cv.text(quad[0, 0], quad[0, 1] - 8, label, 14, "semibold", col, "lb", shadow=True)
     if ready:
+        # a narrow plate (a portrait clip) has no room for both on one line: READY goes above
+        room = float(quad[1, 0] - quad[0, 0])
+        stacked = measure(label, 14, "semibold") + measure("READY", 24, "display") + 14 > room
         cv.text(
             float(quad[1, 0]),
-            float(quad[1, 1]) - 8,
+            float(quad[1, 1]) - (30 if stacked else 8),
             "READY",
             24,
             "display",
@@ -1488,6 +1501,16 @@ def _floor_plate(cv: Canvas, runner, now: float) -> None:
             neon=0.8,
         )
 
+
+def _height_guide(cv: Canvas, runner) -> None:
+    """The ~50 % height line of the start area; drawn after the stick figure so its label stays
+    readable where the two cross."""
+    from live.start_area import standing_guide_lines
+
+    quad = plate_quad(runner)
+    if quad[2, 0] - quad[3, 0] < 8 or quad[2, 1] - quad[0, 1] < 4:
+        return
+    raw, _custom = _start_box(runner)
     fw, fh = runner.frame_size
     y_head, _ = standing_guide_lines((fw, fh), raw)
     _s, _dw, _dh, _ox, oy = _stage_transform(runner.frame_size)
@@ -1538,12 +1561,15 @@ def _video(cv: Canvas, runner, view: str, now: float, a: _Anim | None = None) ->
                 a.cam_key = key
     else:
         np.copyto(area, _backdrop())
-    if _show_floor_plate(runner):
+    plate = _show_floor_plate(runner)
+    if plate:
         _floor_plate(cv, runner, now)
     if runner.last_points is not None:
         pts = runner.last_points.copy()
         pts[:, 0] = np.where(pts[:, 2] > 0, fw - pts[:, 0], 0)
         draw_skeleton(area, pts, s, ox, oy)
+    if plate:
+        _height_guide(cv, runner)
 
 
 # ---------------------------------------------------------------------- top bar and window frame
@@ -1584,6 +1610,14 @@ def _recording_seconds(runner) -> float:
     return float(buf[-1][0] - buf[0][0])
 
 
+def _state_colour(runner) -> tuple[int, int, int]:
+    """The state's colour; a video being played is not a recording, so it is not red."""
+    c = runner.ctrl
+    if c.state == "recording" and getattr(runner, "whole_video", False):
+        return ACCENT
+    return STATE_COLOURS.get(c.state, DIM)
+
+
 def _top_bar(cv: Canvas, runner, now: float) -> None:
     c = runner.ctrl
     cv.fade(VX, VY, VW, 110, BG, 0.9, 0.0)
@@ -1615,9 +1649,15 @@ def _top_bar(cv: Canvas, runner, now: float) -> None:
         colour, name = AMBER, "Gesture paused" if c.mode == "gesture" else "Auto paused"
         dot_col = AMBER
     else:
-        colour = STATE_COLOURS.get(c.state, DIM)
+        colour = _state_colour(runner)
         name = STATE_NAMES.get(c.state, c.state)
-        if c.state == "recording":
+        if done := getattr(runner, "video_done", None):
+            name = f"Video {done}"
+        elif c.state == "recording" and getattr(runner, "whole_video", False):
+            length = getattr(runner, "video_length_s", None)  # a video plays, nothing records
+            total = f" / {length:.1f}" if length else ""
+            name = f"Playing  {_recording_seconds(runner):4.1f}{total} s"
+        elif c.state == "recording":
             name = f"{name}  {_recording_seconds(runner):4.1f} s"
         pulse = c.state != "recording" or (now % 1.0) < 0.6
         dot_col = colour if pulse else TEXT
@@ -1635,7 +1675,7 @@ def _top_bar(cv: Canvas, runner, now: float) -> None:
             items.append(("Mic unavailable", AMBER, AMBER, "semibold"))
         elif microphone.active:
             items.append(("Mic recording", RED, RED, "semibold"))
-    if c.state != "recording":
+    if c.state != "recording" and not getattr(runner, "video_done", None):
         fps = runner.fps() if hasattr(runner, "fps") else 0.0
         mode = MODE_NAMES.get(c.mode, c.mode)
         if fps > 0:
@@ -1686,11 +1726,11 @@ def _stop_rect() -> tuple[int, int, int, int]:
     return VX + (VW - w) // 2, VY + (VH - h) // 2, w, h
 
 
-def _stop_buttons() -> list[Button]:
+def _stop_buttons(video: bool = False) -> list[Button]:
     x, y, w, _h = _stop_rect()
     btns = [
         Button("Y", "Stop", "Y", "danger", RED),
-        Button("N", "Keep recording", "N", "primary", GREEN),
+        Button("N", "Keep playing" if video else "Keep recording", "N", "primary", GREEN),
     ]
     gap = 16
     widths = [_width(btn) + 16 for btn in btns]
@@ -1701,12 +1741,14 @@ def _stop_buttons() -> list[Button]:
     return btns
 
 
-def _stop_confirmation(cv: Canvas) -> None:
+def _stop_confirmation(cv: Canvas, video: bool = False) -> None:
     cv.dim(VX, VY, VW, VH, 0.35)
     x, y, w, h = _stop_rect()
     _panel(cv, x, y, w, h, 0.96, AMBER)
-    cv.text(x + w / 2, y + 42, "Stop recording?", 32, "bold", TEXT, "cm")
-    cv.text(x + w / 2, y + 88, "Recording continues until you confirm.", 18, "medium", DIM, "cm")
+    head = "Stop the video?" if video else "Stop recording?"
+    sub = "The video keeps playing" if video else "Recording continues"
+    cv.text(x + w / 2, y + 42, head, 32, "bold", TEXT, "cm")
+    cv.text(x + w / 2, y + 88, f"{sub} until you confirm.", 18, "medium", DIM, "cm")
 
 
 def _setup_field_boxes(c) -> tuple[int, int, int, int, list[tuple[int, int, int, int]], list[str]]:
@@ -2065,6 +2107,10 @@ def _task_content(runner, show_score: bool) -> tuple | None:
     Testing mode (show_score False) uses only the Controller: the task set by key, else
     'TASK ?'. It never reads runner.detect or runner.live."""
     c = runner.ctrl
+    if done := getattr(runner, "video_done", None):
+        n = int(getattr(runner, "video_saved", 0))
+        saved = f"{n} ATTEMPT{'' if n == 1 else 'S'} SAVED" if n else "NOTHING SAVED"
+        return "done", done, saved, DIM
     if runner.last_points is None:
         return "lost", None, "Waiting for pose", AMBER
     if not _in_attempt(runner):
@@ -2095,7 +2141,7 @@ def _show_floor_plate(runner) -> bool:
     """The start-area plate shows while waiting for an attempt. A video is one long recording,
     so there it shows between attempts (no attempt in progress), like live between recordings."""
     c = runner.ctrl
-    if _ui_hidden(c):
+    if _ui_hidden(c) or getattr(runner, "video_done", None):
         return False
     if c.state in ("readiness", "idle", "ready", "countdown"):
         return True
@@ -2120,7 +2166,9 @@ def _task_panel_rect() -> tuple[int, int, int, int]:
 
 def _task_panel_text(cv: Canvas, content: tuple, x, y, w, alpha: float, record: bool) -> None:
     task, leg, sub, col = content
-    if task == "idle":
+    if task == "done":  # (done, how it ended, what was saved, colour)
+        head, name, sub = f"VIDEO {leg.upper()}", sub, ""
+    elif task == "idle":
         head, name = "IDLE", "WAITING FOR MOVEMENT"
     elif task == "lost":
         head, name = "TRACKING LOST", "MOVE INTO VIEW"
@@ -2856,7 +2904,7 @@ def _render_at(runner, view: str, show_score: bool, now: float) -> Canvas:
     cv.fade(VX, VY + VH - 84, VW, 84, BG, 0.0, 0.9)
     paused = c.state == "idle" and bool(getattr(c, "paused", False))
     if c.state in ("readiness", "ready", "countdown", "recording", "confirm"):
-        _window_frame(cv, STATE_COLOURS[c.state])
+        _window_frame(cv, _state_colour(runner))
     elif paused:
         _window_frame(cv, AMBER, 0.75)
     if c.state == "setup":
@@ -2899,7 +2947,7 @@ def _render_at(runner, view: str, show_score: bool, now: float) -> Canvas:
         _toast(cv, c.message)
     btns = buttons(runner)
     if c.stop_requested:
-        _stop_confirmation(cv)
+        _stop_confirmation(cv, bool(getattr(runner, "whole_video", False)))
     else:
         _draw_primary_divider(cv, btns)
     pointer = getattr(runner, "pointer", None)
@@ -3006,6 +3054,8 @@ def run_window(
         set_mouse(title, _mouse_handler(runner, clicks, cv2, splash))
     worker = None if hold_in_setup else PoseWorker(stream, paced=paced)
     ended_seen = False
+    if hold_in_setup:
+        runner.video_length_s = _clip_length(stream)
     runner.can_load_video = open_video is not None and hasattr(runner, "use_video")
     try:
         while not runner.quit:
@@ -3037,7 +3087,8 @@ def run_window(
                 )
             elif worker.ended and worker.items.empty() and not ended_seen:
                 ended_seen = True
-                runner.ctrl.message = "The video ended. Press Q to quit."
+                if not getattr(runner, "video_done", None):  # else it already says what happened
+                    runner.ctrl.message = "The video ended. Press Q to quit."
                 if hasattr(runner, "stream_ended"):
                     runner.stream_ended()
             now = _clock()
@@ -3093,7 +3144,22 @@ def _load_video(runner, open_video):
         runner.ctrl.message = f"Cannot open {path.name}: {exc}"
         return None
     runner.use_video(path, size)
+    runner.video_length_s = _clip_length(stream)
     return stream
+
+
+def _clip_length(stream) -> float | None:
+    """Seconds of a video file's stream (frame count / fps), or None when it does not say."""
+    cap = getattr(stream, "cap", None)
+    if cap is None:
+        return None
+    import cv2
+
+    try:
+        frames, fps = cap.get(cv2.CAP_PROP_FRAME_COUNT), cap.get(cv2.CAP_PROP_FPS)
+    except (cv2.error, AttributeError, TypeError):
+        return None
+    return float(frames / fps) if frames > 0 and fps > 0 else None
 
 
 def _mouse_handler(runner, clicks: list, cv2, splash: _Splash | None = None):

@@ -256,3 +256,136 @@ def test_floor_plate_shows_between_attempts_while_a_video_plays(tmp_path):
     assert not screen._show_floor_plate(live)
     live.ctrl.state = "idle"
     assert screen._show_floor_plate(live)
+
+
+# ------------------------------------------------------------- when the video is over
+
+
+def _played(tmp_path, monkeypatch, frames=None):
+    """A DemoRunner playing a clip with one jump (frames: only the first so many)."""
+    import numpy as np
+
+    import model.task_classifier as tc
+    from common.format import make_fake_try
+    from live.convert import HALPE_TO_BODY25
+
+    monkeypatch.setattr(tc, "predict_task", lambda points, t: (3, "R", 0.9))
+    r = DemoRunner(tmp_path, mode="gesture")
+    for k in SETUP_KEYS:
+        r.press(k)
+    r.can_load_video = True
+    r.use_video(tmp_path / "clips" / "walk.mp4", (1280, 720))
+    jump = make_fake_try(3, "R", seconds=4.0, idle_before=1.5, idle_after=2.0)
+    idx = np.array(HALPE_TO_BODY25)
+
+    def feed(lo, hi):
+        for t, p in list(zip(jump.t, jump.points, strict=True))[lo:hi]:
+            kp, sc = np.zeros((1, 26, 2), np.float32), np.zeros((1, 26), np.float32)
+            kp[0, idx], sc[0, idx] = p[:, :2], p[:, 2]
+            r.feed((float(t), kp, sc, None))
+
+    feed(0, frames)
+    return r, feed
+
+
+def _keys(r):
+    return [b.key for b in screen.buttons(r) if b.key]
+
+
+def test_after_the_video_ended_only_load_video_and_quit_are_offered(tmp_path, monkeypatch):
+    """The clip is over: no Start, Pause gesture, Back or Next child (they would wait for frames
+    that never come); the message says how many attempts were saved and where."""
+    r, _feed = _played(tmp_path, monkeypatch)
+    r.stream_ended()
+    assert r.video_done == "ended" and r.video_saved == 1 and len(r.saved) == 1
+    assert r.ctrl.message == (
+        "The video ended: 1 attempt saved in walk_new. O loads another video, Q quits."
+    )
+    assert _keys(r) == ["H", "Q", "LOAD_VIDEO"]
+    labels = [b.label for b in screen.buttons(r)]
+    assert "VIDEO ENDED · 1 ATTEMPT SAVED" in labels
+    assert [b.kind for b in screen.buttons(r) if b.key == "LOAD_VIDEO"] == ["primary"]
+    assert screen._task_content(r, True)[:3] == ("done", "ended", "1 ATTEMPT SAVED")
+    assert not screen._show_floor_plate(r)
+    for k in ("SPACE", "N", "B", "P", "ENTER"):
+        r.press(k, now=100.0 + len(k))
+        assert r.ctrl.state == "idle" and "O loads another video" in r.ctrl.message, k
+    r.press("O", now=200.0)
+    assert r.load_video_requested
+    screen.render(r, "stick", show_score=True)  # draws without a frame or a plate
+    r.use_video(tmp_path / "clips" / "next.mp4", (1280, 720))  # the next clip starts clean
+    assert r.video_done is None and r.video_saved == 0
+    assert "LOAD_VIDEO" in _keys(r) and "SPACE" not in _keys(r)
+    r.close()
+
+
+def test_cancel_in_the_middle_of_a_video_ends_it_with_nothing_saved(tmp_path, monkeypatch):
+    """Backspace while the clip plays: it is over (the rest is not shown as if still analysed),
+    nothing is saved and the screen says so."""
+    r, feed = _played(tmp_path, monkeypatch, frames=30)
+    assert r.ctrl.state == "recording"
+    r.press("BACKSPACE")
+    assert r.ctrl.state == "idle" and r.video_done == "cancelled"
+    assert r.ctrl.message == "Video cancelled: nothing saved. O loads another video, Q quits."
+    last = r.now
+    feed(30, 60)  # the worker may still hand over frames: ignored
+    assert r.now == last and r.ctrl.state == "idle"
+    r.stream_ended()
+    assert not r.saved and r.video_done == "cancelled"
+    assert "VIDEO CANCELLED · NOTHING SAVED" in [b.label for b in screen.buttons(r)]
+    r.close()
+
+
+def test_stopping_a_video_asks_in_video_words_and_saves_what_was_found(tmp_path, monkeypatch):
+    r, _feed = _played(tmp_path, monkeypatch)
+    r.press("SPACE")
+    assert r.ctrl.stop_requested and r.ctrl.message.startswith("Stop the video?")
+    assert [b.label for b in screen.buttons(r)] == ["Stop", "Keep playing"]
+    r.press("Y", now=50.0)
+    assert r.video_done == "stopped" and len(r.saved) == 1
+    assert r.ctrl.message.startswith("Video stopped: 1 attempt saved in walk_new.")
+    r.close()
+
+
+def test_a_playing_video_is_not_called_a_recording(tmp_path, monkeypatch):
+    """Top bar: 'Playing 1.0 / 7.5 s' in the accent colour while a clip plays; a live recording
+    keeps the red 'Recording'."""
+    r, _feed = _played(tmp_path, monkeypatch, frames=30)
+    r.video_length_s = 7.5
+    assert screen._state_colour(r) == screen.ACCENT
+    texts = []
+    cv = screen.Canvas()
+    text = cv.text
+    cv.text = lambda x, y, s, *a, **k: (texts.append(s), text(x, y, s, *a, **k))[1]
+    screen._top_bar(cv, r, 0.0)
+    assert any(s.startswith("Playing") and s.endswith("/ 7.5 s") for s in texts), texts
+    assert not any("Recording" in s for s in texts)
+    live = DemoRunner(tmp_path / "live", mode="gesture", source="webcam")
+    for k in SETUP_KEYS:
+        live.press(k)
+    live.ctrl.state = "recording"
+    assert screen._state_colour(live) == screen.RED
+    r.close()
+    live.close()
+
+
+def test_ready_goes_above_the_start_area_label_on_a_narrow_plate(tmp_path, monkeypatch):
+    """A portrait clip gives a narrow plate: READY and 'Start area (guide)' do not share a line."""
+    import numpy as np
+
+    def ready_y(width):
+        r = DemoRunner(tmp_path / str(width), mode="gesture", source="webcam")
+        quad = np.array([[600, 700], [600 + width, 700], [620 + width, 900], [580, 900]], float)
+        monkeypatch.setattr(screen, "plate_quad", lambda _r: quad)
+        monkeypatch.setattr(screen, "ankles_on_plate", lambda _r, _q=None: True)
+        cv, at = screen.Canvas(), {}
+        text = cv.text
+        cv.text = lambda x, y, s, *a, **k: (at.setdefault(s, y), text(x, y, s, *a, **k))[1]
+        screen._floor_plate(cv, r, 0.0)
+        r.close()
+        return at["READY"], at["Start area (guide)"]
+
+    ready, label = ready_y(420)
+    assert ready == label  # room for both on one line
+    ready, label = ready_y(130)
+    assert ready <= label - 20

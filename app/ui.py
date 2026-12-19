@@ -495,6 +495,11 @@ class Runner:
     """
 
     show_score = False
+    # a loaded video that is over: "ended", "stopped" (Space) or "cancelled" (Backspace); the
+    # screen then offers Load video and Quit only (app.demo sets it, app.screen draws it)
+    video_done: str | None = None
+    video_saved = 0  # attempts saved from that video
+    video_length_s: float | None = None  # the clip's length, when the file tells it
 
     def __init__(
         self,
@@ -787,6 +792,7 @@ class Runner:
         self.microphone, self.mic_enabled, self.mic_error = None, False, None
         self.source = "video"
         self.video_name = video_name(path)
+        self.video_done, self.video_saved, self.video_length_s = None, 0, None
         self.frame_size = tuple(frame_size)
         self.start_area = load_start_area(
             self.out_dir / "start_area.json", frame_size=self.frame_size
