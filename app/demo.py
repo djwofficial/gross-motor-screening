@@ -20,7 +20,10 @@ not a task (walking back) are not shown. Crossed arms (an X), held, stop the rec
 attempt is saved as its own try (same JSON and log.csv as before) and a summary lists them. Without
 the palm nothing is recorded, but the attempts are still detected and shown ("not recorded").
 Space starts at once and asks before stopping (Y confirms, N/Esc keeps recording).
-Backspace cancels, P pauses the gesture start. W replays the saved attempts (app.replay).
+Backspace cancels, P pauses the gesture start. W replays the saved attempts (app.replay). After the
+cards and the summary of a recording the label videos open: one slow-motion video per question of the
+card, with heat on what was measured (app.label_screen; G opens them again). An open hand still starts the
+next recording from there.
 
 Flow, manual mode: setup (child, age, consent) -> readiness Enter -> press 1/2/3 (task) and L/R
 (leg) -> Space starts -> points + live score -> Space, Y stops -> Enter saves -> summary on screen.
@@ -175,7 +178,9 @@ def _saved_result(path, key: int, task: int, leg: str) -> dict | None:
 
 
 # keys that still work once a loaded video is over (the rest would wait for frames forever)
-VIDEO_DONE_KEYS = ("O", "LOAD_VIDEO", "Q", "H", "W")
+VIDEO_DONE_KEYS = ("O", "LOAD_VIDEO", "Q", "H", "W", "G")
+# keys that close the label videos and then do their own work
+LEAVE_LABELS_KEYS = ("N", "B", "P", "V", "M", "H", "O", "LOAD_VIDEO")
 
 
 class DemoRunner(Runner):
@@ -190,6 +195,7 @@ class DemoRunner(Runner):
     show_score = True
     _video_ending = False  # stream_ended is stopping the recording (not the operator)
     replay = None  # app.replay.Replay while saved attempts are played again
+    label_view = None  # app.label_screen.LabelVideos while the videos of the answers are shown
     # every frame of a saved try's clip, else None. Such a clip is one attempt that was cut on the
     # day, and may start in the middle of the movement: then the splitter, which waits for a still
     # child, misses it (4 of 98 testing-day clips, 2026-12-22) and the whole clip is judged
@@ -254,17 +260,74 @@ class DemoRunner(Runner):
             self.replay = Replay(paths, at)
 
     def _replay_key(self, k: str, now: float | None) -> None:
+        if k == "G":  # the label videos of the same attempt
+            path = self.replay.paths[self.replay.index]
+            self._close_replay()
+            self.open_labels(path)
+            return
         self.replay.key(k, self.clock() if now is None else now)
         if self.replay.closed:
-            self.replay = None
-            self.hist.clear()  # no frames were kept meanwhile: movement detection starts over
-            self.pre.clear()
-            self.last_points = None
-            self.seg.reset()
-            self.tracker.reset()
+            self._close_replay()
+
+    def _close_replay(self) -> None:
+        self.replay.close()
+        self.replay = None
+        self._look_again()
+
+    def _look_again(self) -> None:
+        """No frames were kept meanwhile: movement detection starts over."""
+        self.hist.clear()
+        self.pre.clear()
+        self.last_points = None
+        self.seg.reset()
+        self.tracker.reset()
+        if self.gesture_flow:
+            self.splitter.reset()
+            self.gesture.reset()
+
+    # ------------------------------------------------------------ label videos (app.label_screen)
+    def open_labels(self, path=None) -> None:
+        """Show the videos of the answers of a saved attempt (default: the newest)."""
+        from app.label_screen import LabelVideos
+        from app.screen import cards_waiting
+
+        paths = self.replay_paths()
+        if not paths:
+            self.ctrl.message = "No saved attempt to show yet."
+        elif cards_waiting(self):
+            self.ctrl.message = "The label videos open after the result cards: press G then."
+        else:
+            at = paths.index(Path(path)) if path is not None and Path(path) in paths else -1
+            self.label_view = LabelVideos(paths, at)
             if self.gesture_flow:
                 self.splitter.reset()
-                self.gesture.reset()
+
+    def close_labels(self) -> None:
+        if self.label_view is None:
+            return
+        self.label_view.close()
+        self.label_view = None
+        if self._labels_block():
+            self._look_again()
+        else:
+            self.splitter.reset()
+
+    def _labels_block(self) -> bool:
+        """With the gesture flow on a camera an open hand still starts the next recording while the
+        label videos are open; in the other modes nothing is detected meanwhile, as in a replay."""
+        return not self.gesture_flow or self.whole_video
+
+    def _label_key(self, k: str, now: float | None) -> None:
+        view = self.label_view
+        if k == "W":  # the replay of the same attempt
+            self.close_labels()
+            self.open_replay(view.path)
+        elif view.key(k, self.clock() if now is None else now):
+            if view.closed:
+                self.close_labels()
+        elif k in LEAVE_LABELS_KEYS:
+            self.close_labels()
+            self.press(k, now)
 
     def _reset_presentation(self) -> None:
         self._flush_ui_tries()
@@ -318,8 +381,9 @@ class DemoRunner(Runner):
             if self._try_frames is not None and c.state == "recording":
                 p, r26 = (np.zeros((n, 3), np.float32) for n in (25, 26))
                 self._try_frames.append((t, p if pts is None else pts, r26 if raw is None else raw))
-            for bout in self.splitter.update(t, pts, raw):
-                self._attempt_done(bout, recorded=c.state == "recording")
+            if self.label_view is None:
+                for bout in self.splitter.update(t, pts, raw):
+                    self._attempt_done(bout, recorded=c.state == "recording")
         self._live_attempt(t)
 
     def _picture(self) -> dict:
@@ -445,6 +509,7 @@ class DemoRunner(Runner):
             self.live = {"error": f"no live score yet: {e}"}
 
     def _do_countdown(self):
+        self.close_labels()
         self._reset_presentation()
         self.countdown_until = self.now + COUNTDOWN_S
         self.summary = self.intermezzo = None
@@ -549,7 +614,7 @@ class DemoRunner(Runner):
     def feed(self, item) -> None:
         if self.video_done:
             return  # stopped or cancelled: the rest of the clip is not shown
-        if self.replay is not None:
+        if self.replay is not None or (self.label_view is not None and self._labels_block()):
             return  # nothing is detected or recorded while a replay is open
         now = item[0]
         if self.whole_video and self.ctrl.state == "readiness":
@@ -639,12 +704,13 @@ class DemoRunner(Runner):
             self.live = {"error": f"no live score yet: {e}"}
 
     def press(self, k: str | None, now: float | None = None) -> None:
-        if self.replay is not None:
+        if self.label_view is not None or self.replay is not None:
             if k is not None:
-                self._replay_key(k, now)
+                (self._label_key if self.label_view is not None else self._replay_key)(k, now)
             return
-        if k == "W" and self.ctrl.state in ("idle", "ready") and not self.ctrl.stop_requested:
-            self.open_replay()
+        waiting = self.ctrl.state in ("idle", "ready") and not self.ctrl.stop_requested
+        if k in ("W", "G") and waiting:
+            self.open_replay() if k == "W" else self.open_labels()
             return
         if self.video_done and k is not None and k not in VIDEO_DONE_KEYS:
             self.ctrl.message = self._video_done_message()  # no Start, Back or Next child here
@@ -659,6 +725,7 @@ class DemoRunner(Runner):
                 self.detect = None
 
     def _do_child(self, code, age, consent):
+        self.close_labels()
         super()._do_child(code, age, consent)
         self._reset_presentation()
         self.preview.clear()
@@ -677,6 +744,7 @@ class DemoRunner(Runner):
             self.gesture.reset()
 
     def _do_start(self, how):
+        self.close_labels()
         super()._do_start(how)
         self._reset_presentation()
         self.live, self.result, self._last_live = None, None, -1e9
@@ -720,6 +788,7 @@ class DemoRunner(Runner):
         return f"{head}: {what}. {nxt}."
 
     def use_video(self, path, frame_size) -> None:
+        self.close_labels()
         super().use_video(path, frame_size)
         self.whole_video = self.gesture_flow
         self._try_frames = [] if self.gesture_flow and video_times(path) else None
@@ -743,8 +812,9 @@ class DemoRunner(Runner):
                 self._video_ending = False
 
     def close(self):
-        if self.replay is not None:
-            self.replay.close()
+        for view in (self.replay, self.label_view):
+            if view is not None:
+                view.close()
         super().close()
         if self.hand is not None:
             self.hand.close()

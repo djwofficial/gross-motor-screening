@@ -148,11 +148,33 @@ def run_fake(args) -> list[Path]:
     return saved
 
 
-def pick_camera(candidates: tuple[int, ...] = (0, 1, 2), max_frames: int = 10) -> int:
-    """Return the first camera index producing non-black frames on macOS; 0 elsewhere.
+NOT_BLACK = (
+    1.0  # mean brightness (0..255). Measured 2026-12-23: an iPhone that is only near the Mac
+)
+# gives 0.0 (with a few pixels above 0), the MacBook camera 1.8 in its first picture and then 119
 
-    On macOS, iPhone Continuity Camera can claim index 0 and return all-zero frames while
-    the built-in MacBook camera shifts to index 1.
+
+def _mac_cameras() -> list[str]:
+    """The model of every camera in the order of OpenCV's numbers (sorted by unique id), or []."""
+    import json
+    import subprocess
+
+    try:
+        out = subprocess.run(
+            ["system_profiler", "-json", "SPCameraDataType"], capture_output=True, timeout=5
+        ).stdout
+        found = json.loads(out)["SPCameraDataType"]
+        found = sorted(found, key=lambda c: c["spcamera_unique-id"])
+        return [str(c.get("spcamera_model-id", "")) for c in found]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+        return []
+
+
+def pick_camera(candidates: tuple[int, ...] = (0, 1, 2), max_frames: int = 30) -> int:
+    """The first camera that gives a real picture on macOS; 0 elsewhere.
+
+    An iPhone near the Mac (Continuity Camera) can take number 0 and give black pictures, so
+    iPhones and iPads are tried last. When every picture is black, the first camera tried.
     """
     if sys.platform != "darwin":
         return 0
@@ -160,19 +182,27 @@ def pick_camera(candidates: tuple[int, ...] = (0, 1, 2), max_frames: int = 10) -
 
     import cv2
 
-    for idx in candidates:
+    models = _mac_cameras()
+
+    def last(i: int) -> int:
+        if i >= len(models):
+            return 2 if models else 0
+        return int(models[i].startswith(("iPhone", "iPad")))
+
+    order = sorted(candidates, key=last)
+    for idx in order:
         cap = cv2.VideoCapture(idx)
         try:
             if not cap.isOpened():
                 continue
             for _ in range(max_frames):
                 ok, frame = cap.read()
-                if ok and frame is not None and int(frame.max()) > 0:
+                if ok and frame is not None and float(frame.mean()) >= NOT_BLACK:
                     return idx
                 time.sleep(0.03)
         finally:
             cap.release()
-    return 0
+    return order[0]
 
 
 def _frame_size(stream) -> tuple[int, int]:

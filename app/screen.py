@@ -19,6 +19,8 @@ Phases of one try:
                   evaluation bar with the live Bad / Good / Perfect probabilities
     result        a big centred box when an attempt ends, which then flies into the right sidebar
     sidebar       show_score: one row per attempt of this recording, newest on top
+    label videos  show_score: after the summary of a recording, one slow-motion video per question
+                  over the whole window (app.label_screen); an open hand still starts the next one
 
 Scores: Bad red, Good yellow-green, Perfect green. Every animation runs on time (_clock, which is
 time.monotonic, or the Runner's stream seconds for windows the Runner defines), never on frame
@@ -1121,6 +1123,7 @@ class _Anim:
     popup_since: float = -1e9
     popup_rect: tuple | None = None
     popup_buttons: list = field(default_factory=list)  # (x, y, w, h, click key) on the popup
+    labels_key: object = None  # the summary whose label videos have opened (or need not open)
 
 
 _ANIM: weakref.WeakKeyDictionary[object, _Anim] = weakref.WeakKeyDictionary()
@@ -1247,6 +1250,10 @@ def _ui_hidden(c) -> bool:
 def buttons(runner) -> list[Button]:
     """Bottom keyboard strip for the current state. Pure: the same Runner gives the same items."""
     c = runner.ctrl
+    if getattr(runner, "label_view", None) is not None:
+        from app import label_screen
+
+        return label_screen.buttons(runner.label_view)
     if getattr(runner, "replay", None) is not None:
         from app import replay
 
@@ -1268,6 +1275,7 @@ def buttons(runner) -> list[Button]:
         left.append(Button(None, f"VIDEO {done.upper()} · {saved}", kind="label", colour=DIM))
         right.append(Button("H", "Hide UI", "H"))
         if _can_replay(runner):
+            right.append(Button("G", "Label videos", "G"))
             right.append(Button("W", "Replay", "W"))
         if can_load:
             right.append(Button("Q", "Quit", "Q", "danger"))
@@ -1362,6 +1370,7 @@ def buttons(runner) -> list[Button]:
             right += _idle_or_recording_buttons(c, st, show_pause=False)
     if st in ("idle", "ready") and not done and _can_replay(runner):
         right.insert(0, Button("W", "Replay", "W"))
+        right.insert(0, Button("G", "Label videos", "G"))
     if st in ("idle", "ready") and can_load and not done:
         right.insert(0, Button("LOAD_VIDEO", "Load video", "O"))
     if st in ("idle", "ready") and c.consent == 3 and getattr(runner, "microphone", None):
@@ -1380,6 +1389,12 @@ def buttons(runner) -> list[Button]:
     for pad in (12, 10, 8, 6):
         if _place(left, right, pad):
             break
+    else:  # a small window with every button: a shorter hint on the left, or none
+        for btn in left:
+            btn.label = btn.label.split(" · ")[0]
+        if not _place(left, right, 6):
+            left = [btn for btn in left if btn.key is not None]
+            _place(left, right, 6)
     return [btn for btn in left + right if btn.kind != "gap"]
 
 
@@ -3210,11 +3225,11 @@ def _popup_box(cv: Canvas, a: _Anim, now: float) -> None:
     a.popup_buttons = []
     if p_in < 1.0:
         return
-    bw, bh = 128, 36
-    bx, by = x, y + h + 14
-    for label, key in (
-        ("REPLAY", ("POPUP_REPLAY", r.get("saved_path"))),
-        ("CLOSE", ("POPUP_CLOSE",)),
+    bh, bx, by = 36, x, y + h + 14
+    for label, bw, key in (
+        ("REPLAY", 102, ("POPUP_REPLAY", r.get("saved_path"))),
+        ("LABEL VIDEOS", 158, ("POPUP_LABELS", r.get("saved_path"))),
+        ("CLOSE", 92, ("POPUP_CLOSE",)),
     ):
         cv.frame(bx, by, bw, bh, 9, ACCENT, fill=RAISED, fill_alpha=0.92, line_alpha=0.8, glow=0.3)
         cv.text(bx + bw / 2, by + bh / 2, label, 15, "bold", TEXT, "cm", tracking=2.2)
@@ -3427,14 +3442,25 @@ def _render_at(runner, view: str, show_score: bool, now: float) -> Canvas:
     elif a.hold and a.t_last is not None and now > a.t_last:
         a.result_since += now - a.t_last  # a held card does not age toward the sidebar
     if a.popup is not None and (
-        not show_score
-        or c.state not in ("idle", "ready")
-        or getattr(runner, "replay", None) is not None
+        not show_score or c.state not in ("idle", "ready") or _viewing(runner)
     ):
         a.popup = None
     if a.prev_state == "countdown" and c.state == "recording":
         a.go_since = now
     cv = Canvas(bg=None)  # _video paints every pixel
+    if show_score and getattr(runner, "label_view", None) is not None:
+        from app import label_screen
+
+        pointer = getattr(runner, "pointer", None)
+        label_screen.draw(cv, runner.label_view, now, pointer)
+        btns = buttons(runner)
+        _draw_primary_divider(cv, btns)
+        over = hit(btns, *pointer) if pointer else None
+        for btn in btns:
+            _draw_button(cv, btn, hovered=btn.key is not None and btn.key == over)
+        _palm_note(cv, runner)
+        a.t_last = now
+        return cv
     _video(cv, runner, view, now, a)
     if show_score and getattr(runner, "replay", None) is not None:
         from app import replay
@@ -3562,9 +3588,51 @@ def draw_splash(elapsed: float) -> Canvas:
     return cv
 
 
+def _viewing(runner) -> bool:
+    """A replay or the label videos cover the window: not part of any try's video."""
+    return any(getattr(runner, k, None) is not None for k in ("replay", "label_view"))
+
+
+def _palm_note(cv: Canvas, runner) -> None:
+    """The label videos cover the camera picture: while an open hand is held up to start the next
+    recording, its ring fills here."""
+    g = getattr(runner, "gesture", None)
+    if g is None or runner._labels_block() or g.kind != "palm":
+        return
+    x, y = VX + VW / 2, VY + VH / 2
+    cv.frame(x - 130, y - 88, 260, 176, 16, GREEN, fill=SURFACE, fill_alpha=0.92, line_alpha=0.9)
+    _segment_ring(cv, x, y - 18, 40, g.progress, GREEN)
+    cv.text(x, y + 56, g.hint, 18, "bold", TEXT, "cm")
+
+
+def _open_label_videos(runner, now: float) -> None:
+    """Open the label videos of a recording once its cards and its summary are over, starting with
+    its first attempt. One time per recording, and not when somebody is reading something else."""
+    a, summary = _ANIM.get(runner), getattr(runner, "summary", None)
+    if a is None or summary is None or not hasattr(runner, "open_labels"):
+        return
+    if a.labels_key is summary:
+        return
+    from app.demo import SUMMARY_S
+
+    if a.popup is not None or _viewing(runner):
+        a.labels_key = summary
+        return
+    c = runner.ctrl
+    over = a.summary_key is summary and now - a.summary_since >= SUMMARY_S
+    if not over or a.hold or cards_waiting(runner) or _ui_hidden(c) or c.stop_requested:
+        return
+    if c.state not in ("idle", "ready"):
+        return
+    a.labels_key = summary
+    path = next((r["saved_path"] for r in summary["rows"] if r.get("saved_path")), None)
+    if path is not None:
+        runner.open_labels(path)
+
+
 def _capture_window_frame(runner, picture, now: float) -> None:
-    if getattr(runner, "replay", None) is not None:
-        return  # a replay is not part of any try's video
+    if _viewing(runner):
+        return
     a = _ANIM.get(runner)
     if a is not None and (a.popup is not None or a.hold):
         return  # a reopened or held card is the operator reading, not part of any try's video
@@ -3582,6 +3650,8 @@ def _camera_unseen(runner, splashing: bool) -> bool:
     splash, a replay, and the setup form until its last field is filled in (pose is then back at
     full speed before the readiness check)."""
     if splashing or getattr(runner, "replay", None) is not None:
+        return True
+    if getattr(runner, "label_view", None) is not None and runner._labels_block():
         return True
     c = runner.ctrl
     return c.state == "setup" and c.consent is None and not all(c.form)
@@ -3719,6 +3789,8 @@ def run_window(
                 if not splash.active(now):
                     _capture_window_frame(runner, picture, _clock())
                 last_draw, redraw = now, False
+                if not splash.active(now):
+                    _open_label_videos(runner, now)
             k = key_name(cv2.waitKeyEx(1))
             if k is not None or clicks:
                 redraw = True
@@ -3814,6 +3886,11 @@ def _mouse_handler(runner, clicks: list, cv2, splash: _Splash | None = None):
     pressed: dict = {"key": None, "at": None}
 
     def target(x, y):
+        if getattr(runner, "label_view", None) is not None:
+            from app.label_screen import video_at
+
+            video = video_at(runner.label_view, x, y)
+            return hit(buttons(runner), x, y) or (None if video is None else ("LABEL", video))
         if getattr(runner, "replay", None) is not None:
             return hit(buttons(runner), x, y)
         close = _window_close_button(runner.ctrl)
@@ -3840,7 +3917,7 @@ def _mouse_handler(runner, clicks: list, cv2, splash: _Splash | None = None):
             if part is not None:
                 clicks.append(("SEEK", part))
         if event == right_up:
-            if replay is None and runner.ctrl.state not in ("setup", "confirm"):
+            if not _viewing(runner) and runner.ctrl.state not in ("setup", "confirm"):
                 clicks.append(("UNPICK",))
             return
         if event == down:
@@ -3849,7 +3926,7 @@ def _mouse_handler(runner, clicks: list, cv2, splash: _Splash | None = None):
             k = target(x, y)
             if k is not None and k == pressed["key"]:
                 clicks.append(k)
-            elif replay is not None:
+            elif _viewing(runner):
                 pass
             elif k is None and pressed["key"] is None and pressed["at"] is not None:
                 # a click on the video, not on a button: focus on the person there
@@ -3873,6 +3950,8 @@ def _dispatch_click(runner, key) -> None:
             runner.open_replay(key[1])
         elif key[0] == "SEEK" and getattr(runner, "replay", None) is not None:
             runner.replay.seek(key[1])
+        elif key[0] == "LABEL" and getattr(runner, "label_view", None) is not None:
+            runner.label_view.show(key[1])
         elif key[0] == "CARD_HOLD":
             a.hold = not a.hold
             a.hold_since = _clock()
@@ -3881,11 +3960,12 @@ def _dispatch_click(runner, key) -> None:
             a.popup_rect, a.popup_buttons = None, []
         elif key[0] == "POPUP_CLOSE":
             a.popup = None
-        elif key[0] == "POPUP_REPLAY":
+        elif key[0] in ("POPUP_REPLAY", "POPUP_LABELS"):
             a.popup = None
-            if key[1] is not None and hasattr(runner, "open_replay"):
-                from pathlib import Path
-
-                runner.open_replay(Path(key[1]))
+            show = getattr(
+                runner, "open_replay" if key[0] == "POPUP_REPLAY" else "open_labels", None
+            )
+            if key[1] is not None and show is not None:
+                show(Path(key[1]))
         return
     runner.press(key)

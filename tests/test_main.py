@@ -206,6 +206,7 @@ def test_pick_camera_skips_black_mac_camera(monkeypatch):
             self.released = True
 
     monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(app_main, "_mac_cameras", lambda: [])
     monkeypatch.setattr(cv2, "VideoCapture", FakeCap)
     assert app_main.pick_camera(candidates=(0, 1), max_frames=2) == 1
     assert [c.idx for c in opened] == [0, 1]
@@ -216,6 +217,39 @@ def test_pick_camera_skips_black_mac_camera(monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
     assert app_main.pick_camera(candidates=(0, 1), max_frames=2) == 0
     assert opened == []
+
+
+def test_pick_camera_takes_the_macbook_and_not_a_nearby_iphone(monkeypatch):
+    """The iPhone has number 0 here. Its black pictures hold a few brighter pixels."""
+    import cv2
+
+    bright, opened = {0: 0, 1: 120}, []
+
+    class FakeCap:
+        def __init__(self, idx):
+            self.idx = idx
+            opened.append(idx)
+
+        def isOpened(self):
+            return self.idx in bright
+
+        def read(self):
+            frame = np.full((40, 40, 3), bright[self.idx], dtype=np.uint8)
+            frame[0, 0] = 9
+            return True, frame
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(cv2, "VideoCapture", FakeCap)
+    monkeypatch.setattr(app_main, "_mac_cameras", lambda: ["iPhone15,5", "MacBook Pro Camera"])
+    assert app_main.pick_camera() == 1 and opened == [1]  # the iPhone is not even woken up
+    monkeypatch.setattr(app_main, "_mac_cameras", lambda: [])  # names unknown: by brightness
+    assert app_main.pick_camera(max_frames=2) == 1
+    bright[1] = 0  # everything is black: still the MacBook
+    monkeypatch.setattr(app_main, "_mac_cameras", lambda: ["iPhone15,5", "MacBook Pro Camera"])
+    assert app_main.pick_camera(max_frames=2) == 1
 
 
 @pytest.mark.parametrize("task", [1, 2, 3])

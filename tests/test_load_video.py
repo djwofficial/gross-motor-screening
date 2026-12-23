@@ -329,7 +329,7 @@ def test_after_the_video_ended_only_load_video_and_quit_are_offered(tmp_path, mo
     assert r.ctrl.message == (
         "The video ended: 1 attempt saved in walk_new. O loads another video, Q quits."
     )
-    assert _keys(r) == ["H", "W", "Q", "LOAD_VIDEO"]  # W: replay what was saved
+    assert _keys(r) == ["H", "G", "W", "Q", "LOAD_VIDEO"]  # G, W: look at what was saved
     labels = [b.label for b in screen.buttons(r)]
     assert "VIDEO ENDED · 1 ATTEMPT SAVED" in labels
     assert [b.kind for b in screen.buttons(r) if b.key == "LOAD_VIDEO"] == ["primary"]

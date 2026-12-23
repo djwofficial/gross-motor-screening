@@ -8,8 +8,9 @@ Everything is read from the saved files, so a replay shows exactly what was save
 Only app.demo (--show-score) opens it: testing mode shows no score and no timeline.
 Nothing is recorded or detected while a replay is open (app.demo.DemoRunner.feed).
 
-Keys: Space play / pause, A / D earlier / later attempt, S speed, W (or Esc, Backspace) close;
-a click on the timeline jumps there. Every key is also a button.
+Keys: Space play / pause, A / D earlier / later attempt, S speed, G the label videos of this attempt
+(app.label_screen), W (or Esc, Backspace) close; a click on the timeline jumps there. Every key is also
+a button.
 """
 
 from __future__ import annotations
@@ -186,6 +187,7 @@ def buttons(replay: Replay) -> list:
     if replay.index < n - 1:
         right.append(s.Button("D", "Later", "D"))
     right.append(s.Button("S", f"Speed {replay.speed:g}x", "S", selected=replay.speed != 1.0))
+    right.append(s.Button("G", "Label videos", "G"))
     right.append(s.Button("W", "Close replay", "W", "danger"))
     if replay.tr is not None:
         done = replay.pos >= replay.duration

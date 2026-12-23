@@ -77,11 +77,17 @@ How the window works:
 - **crossed arms (X)** stops it and every attempt is saved as its own try
 - a movement the app does not recognise as a task is skipped (not shown, not saved)
 - a **click on the result card** holds it on screen (click again to let it go); a **click on a
-  saved task on the right** opens its card again as a popup, with REPLAY and CLOSE buttons
+  saved task on the right** opens its card again as a popup, with REPLAY, LABEL VIDEOS and CLOSE buttons
 - **W** (or REPLAY on the popup) replays the saved attempts of this child in the
   window: stick figure, timeline and answers, with the camera picture behind it only for consent
   level 3 with a saved video. Space pauses, A / D earlier / later attempt, S slow motion, a click
   on the timeline jumps there, W closes. Nothing is recorded while a replay is open
+- after the cards and the summary the **label videos** open by themselves (**G** opens them again
+  for any saved attempt): one slow-motion video per question, all on one screen, with heat on what
+  was measured (the knees, the feet, the hands, the way on the floor). A click or 1 to 7 shows one
+  video big with an explanation, the same again goes back. Space pauses, S speed, A / D earlier /
+  later attempt, G closes. More heat only means more, not better or worse. An open palm still
+  starts the next recording
 - Space starts/stops by hand, every key is also a button at the bottom
 
 Recorded video instead of the camera: click **Load video** (or O) in the window, or double-click
