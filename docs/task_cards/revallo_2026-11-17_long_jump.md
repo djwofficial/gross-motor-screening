@@ -23,6 +23,12 @@ interface receives points and timestamps without a camera ID. This branch
 uses projected horizontal travel for every clip. Camera-specific distance
 needs agreement on how to pass the viewpoint through the shared interface.
 
+**Distance to the camera (2026-12-23, Daryn).** `features/distance.py` corrects the way toward the camera when a
+child stands further away than the children of group B usually did. `app.main.score_try` calls it with the picture
+size; `compute` and `models/task3_rf.joblib` stay as they are. Group B, front camera, children left out:
+macro-F1 0.576 -> 0.589, kappa 0.559 -> 0.566; scores that are too low for far children 26% -> 18%
+(`python scripts/experiments/jump_distance.py`). Not checked with a measured jump in front of the webcam.
+
 **Done when.** The existing contracts pass and three adult team recordings
 agree with by-eye counts. Save only aggregate evidence. The thresholds are
 initial engineering guesses and do not define a scoring standard.

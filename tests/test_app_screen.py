@@ -239,3 +239,35 @@ def test_hide_ui_button_and_h_key_hide_hud_but_keep_skeleton(tmp_path, monkeypat
     assert r.ctrl.hide_ui is False
     shown = screen.render(r, "camera", show_score=True).texts
     assert "GROSS MOTOR SCREENING" in shown and "Hide UI" in shown
+
+
+def test_canvas_has_the_shape_of_the_area_below_the_notch():
+    """Mac 14 inch fullscreen area 1512x949: even numbers, and under half a point of grey bar."""
+    for w, h in [(1512, 949), (1470, 923), (1728, 1084), (1920, 1080)]:
+        cw, ch = screen.canvas_size((w, h))
+        assert cw % 2 == 0 and ch % 2 == 0 and screen.MIN_CANVAS_H <= ch <= screen.MAX_CANVAS_H
+        k = min(w / cw, h / ch)
+        assert w - cw * k < 0.5 and h - ch * k < 0.5
+
+
+def test_window_fit_follows_the_window_but_never_during_a_recording(monkeypatch):
+    old, area = (screen.W, screen.H), [(1512, 949)]
+    monkeypatch.setattr(screen, "window_area", lambda: area[0])
+    monkeypatch.setattr(screen, "_hide_mac_title_bar", lambda: None)
+    try:
+        screen.set_size(1920, 1080)
+        fit = screen._WindowFit()
+        assert not fit.update("setup", 0.0)  # one reading can be the middle of an animation
+        assert fit.update("setup", 1.0) and (screen.W, screen.H) == (1504, 944)
+        assert not fit.update("setup", 2.0)
+        area[0] = (1920, 1080)  # the window moved to a Full HD monitor
+        assert not any(fit.update("recording", t) for t in (3.0, 4.0, 5.0))
+        assert not fit.update("idle", 6.0)
+        assert fit.update("idle", 7.0) and (screen.W, screen.H) == (1920, 1080)
+        area[0] = (1512, 949)  # F: a normal window, its title bar takes 28 points
+        assert not fit.update("idle", 7.6, False) and fit.update("idle", 8.2, False)
+        assert abs(screen.W / screen.H - 1512 / 921) < 0.001
+        area[0] = None  # hidden (another Space) or not a Mac: keep the size
+        assert not any(fit.update("idle", t) for t in (9.0, 10.0))
+    finally:
+        screen.set_size(*old)

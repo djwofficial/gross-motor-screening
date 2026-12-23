@@ -201,13 +201,17 @@ class HandChecker:
         if self.model is None:
             from rtmlib import Hand, RTMPose
 
+            from live.pose import rest_between_frames
+
             cfg = Hand.MODE["lightweight"]
-            self.model = RTMPose(
+            model = RTMPose(
                 cfg["pose"],
                 model_input_size=cfg["pose_input_size"],
                 backend=self.backend,
                 device=self.device,
             )
+            rest_between_frames(model)
+            self.model = model
         return self.model
 
     def submit(self, t: float, frame, box, side: str) -> None:

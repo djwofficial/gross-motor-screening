@@ -3,7 +3,9 @@
     python rescore.py runs/2026-11-08            # writes runs/2026-11-08/rescore.csv
 
 Reads every {child}_task{n}_try{k}_{leg}.json in the folder, recomputes clues and score with
-the current code and model files, and compares with the score saved live.
+the current code and model files, and compares with the score saved live. Stands saved before
+2026-12-23 can differ: since then a foot hidden behind the standing leg counts as up. So can jumps: the distance to
+the camera counts now (features/distance.py).
 """
 
 from __future__ import annotations

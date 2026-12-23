@@ -31,7 +31,8 @@ def test_live_and_export_canvases_keep_independent_pixel_buffers(monkeypatch):
 
     with ThreadPoolExecutor() as worker:
         future = worker.submit(render_export)
-        live.fade(0, 0, 2, 2, (100, 100, 100), 1.0, 1.0)
+        # fade no longer shares the blend buffer (it runs in uint8 via cv2); paint does
+        live.paint(0, 0, np.full((2, 2, 1), 255, np.uint8), (100, 100, 100))
         export = future.result(timeout=5)
 
     assert np.all(live.img[:2, :2] == 100) and np.all(live.img[2:] == 20)

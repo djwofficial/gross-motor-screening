@@ -33,11 +33,11 @@ def test_starts_found_on_most_team_clips(rows):
 
 def test_ends_found_with_simulated_tail(rows):
     assert sum(r["end_leave"] for r in rows) >= 25
-    assert sum(r["end_hold"] for r in rows) >= 19
-    # holding still never ends a try while one foot is still up
-    for r in rows:
-        if r["end_why"].startswith("clip stops with one foot up"):
-            assert not r["end_hold"]
+    assert sum(r["end_hold"] for r in rows) >= 17
+    # holding still never ends a try while one foot is still up, also when it is hidden behind the
+    # standing leg (the three clips of folder1; until 2026-12-23 two of them ended here)
+    up = {r["clip"]: r["end_hold"] for r in rows if r["end_why"].startswith("clip stops with one")}
+    assert {f"folder1_Move_1_clip{i}" for i in (1, 2, 3)} <= set(up) and not any(up.values())
 
 
 def test_with_tail():

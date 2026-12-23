@@ -493,7 +493,7 @@ def render_ui_video(
                     runner.splitter.cur = runner.buf
                 if show_score and elapsed >= LIVE_MIN_S and elapsed - last_score >= LIVE_EVERY_S:
                     last_score = elapsed
-                    prefix = Try(points=tr.points[: j + 1], t=tr.t[: j + 1] - tr.t[0], meta={})
+                    prefix = Try(points=tr.points[: j + 1], t=tr.t[: j + 1] - tr.t[0], meta=meta)
                     try:
                         clues, score, confidence, reasons = score_try(prefix, task)
                         runner.live = {

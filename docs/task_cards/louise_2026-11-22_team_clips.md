@@ -67,6 +67,10 @@ current rule stays. Write it in the report as a limit: lifts under about 0.3 tor
 counted as standing on one foot (seen in 1 of 3 team members). On testing day KEE scores every try
 on paper, and unsure tries say "check by teacher".
 
+**Solved 2026-12-23:** the lifts of P01 were not low. The foot was hidden behind the standing leg, and the pose model
+draws a hidden foot on top of the standing one. `features.clues.one_foot` now sees that: P01 Video 1-3 give 4.3 / 3.2 / 3.5 s and
+P02 Video 2 gives 4.1 s.
+
 ### Other notes
 
 - The team clips are portrait phone videos (1080 x 1920), not the laptop webcam. Clues are in

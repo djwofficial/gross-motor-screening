@@ -13,7 +13,8 @@ Rules (agreed 2026-11-08):
     ready  = standing still with both feet down for about 1 s (and, when a start area is given,
              with the feet in it: Segmenter(start_area=live.start_area.load(frame_size=...)))
     start  = clear movement, or the pose changes away from the ready pose (e.g. one foot lifted)
-    end    = still again for about 1.5 s AND back in a both-feet-down pose (or lost for 1 s)
+    end    = still again for about 1.5 s AND back in a both-feet-down pose (or lost for 1 s); a foot
+             that is only hidden behind the standing leg is not down (foot_still_up, 2026-12-23)
 
 Tuned on the 27 adult team clips (docs/task_cards/team_clips_27_try.zip, 2026-11-22): standing
 on phone video measures 0.2-0.5 torso lengths per second, so still_speed went from 0.35 (guess)
@@ -29,10 +30,21 @@ from collections import deque
 import numpy as np
 
 from common import body25 as b
+from features.clues import lifts
 from live.start_area import feet_inside
 
 EVENTS = ("idle", "ready", "start", "recording", "end")
+SEEN_S = 1.0  # standing before the start that foot_still_up needs to compare with
+HOLD_S = 10.0  # guess: a foot that seems hidden holds the end back this long at most, then the end comes anyway
 _LEG = [b.MID_HIP, b.R_HIP, b.R_KNEE, b.R_ANKLE, b.L_HIP, b.L_KNEE, b.L_ANKLE]
+
+
+def foot_still_up(points, t) -> bool:
+    """Is a foot still up in the last frame? Level ankles do not tell: a foot raised behind the
+    standing leg is hidden, and the pose model draws it on top of the standing foot. The rule is
+    that of the time on one foot (features.clues.lifts): no try ends while that time still runs."""
+    found = lifts(points, t - t[0])
+    return bool(found) and found[-1][1] >= t[-1] - t[0]
 
 
 class Segmenter:
@@ -60,6 +72,7 @@ class Segmenter:
         self.rest: np.ndarray | None = None
         self.last_seen: float | None = None
         self.torso: float | None = None  # smoothed torso length in pixels
+        self.seen: deque = deque(maxlen=900)  # (t, points) of the try so far and SEEN_S before it
 
     def _features(self, points):
         if points is None or np.any(points[[b.NECK] + _LEG, 2] < self.p["min_score"]):
@@ -77,6 +90,18 @@ class Segmenter:
     def _feet_down(self, shape) -> bool:
         ly, ry = shape[_LEG.index(b.L_ANKLE), 1], shape[_LEG.index(b.R_ANKLE), 1]
         return abs(ly - ry) < self.p["feet_tol"]
+
+    def _see(self, points, t: float) -> None:
+        found = points is not None
+        self.seen.append((t, points if found else np.zeros((b.N_POINTS, 3), np.float32)))
+        while self.state != "recording" and t - self.seen[0][0] > SEEN_S:
+            self.seen.popleft()
+
+    def _still_up(self, still_for: float) -> bool:
+        if still_for >= HOLD_S:  # long enough for every score; and the end always comes
+            return False
+        t, points = zip(*self.seen, strict=True)
+        return foot_still_up(np.stack(points), np.array(t))
 
     def _in_area(self, points) -> bool:
         """No start area set, or the found foot points are in it."""
@@ -105,6 +130,7 @@ class Segmenter:
         return float((dpos + dshape) / dt) if dt > 0 else 0.0
 
     def update(self, points, t: float) -> str:
+        self._see(points, t)
         f = self._features(points)
         if f is None:
             if (
@@ -160,6 +186,7 @@ class Segmenter:
             and self._feet_down(shape)
             and off_rest is not None
             and off_rest < self.p["pose_tol"]
+            and not self._still_up(still_for)
         ):
             self.state = "idle"
             self.still_since = None
@@ -230,7 +257,7 @@ def check_clip(points, t, task: int, **kw) -> dict:
         f = seg._features(points[-1])
         if f is None:
             row["end_why"] = "last frame: legs not found"
-        elif not seg._feet_down(f[1]):
+        elif not seg._feet_down(f[1]) or foot_still_up(points, t):
             row["end_why"] = "clip stops with one foot up (try not over)"
         else:
             row["end_why"] = "last pose differs from the ready pose"

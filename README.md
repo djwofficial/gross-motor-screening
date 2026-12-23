@@ -72,17 +72,33 @@ so an iPhone hooked up as Continuity Camera won't steal it.
 How the window works:
 
 - child holds an **open palm** to the camera, you get a 3-2-1, then it records
-- they can do several tasks in a row; each attempt gets a card with the task, score and time
+- they can do several tasks in a row; each attempt gets a card with the task, score and the
+  questions of the observation sheet, answered YES / NO by the app ("?" = it is not sure)
 - **crossed arms (X)** stops it and every attempt is saved as its own try
+- a movement the app does not recognise as a task is skipped (not shown, not saved)
+- a **click on the result card** holds it on screen (click again to let it go); a **click on a
+  saved task on the right** opens its card again as a popup, with REPLAY and CLOSE buttons
+- **W** (or REPLAY on the popup) replays the saved attempts of this child in the
+  window: stick figure, timeline and answers, with the camera picture behind it only for consent
+  level 3 with a saved video. Space pauses, A / D earlier / later attempt, S slow motion, a click
+  on the timeline jumps there, W closes. Nothing is recorded while a replay is open
 - Space starts/stops by hand, every key is also a button at the bottom
 
 Recorded video instead of the camera: click **Load video** (or O) in the window, or double-click
-`Open Video.command` / `Open Video.bat`. The clip plays and records at once, like a live session:
-every attempt gets its card, no palm or X needed, and all attempts are saved when it ends. The
+`Open Video.command` / `Open Video.bat`. The clip holds fullscreen on its first frame until
+**Play video** (Space), so nothing of its start is missed, then plays and records like a live
+session: every attempt gets its card, no palm or X needed, and all attempts are saved when it
+ends. The
 child comes from the saved try next to the clip (`<name>/raw.mp4` + `<name>.json`), else it is the
 child already entered; only when neither is known does the form open first. Tries from a video go
 to `<out>/<clip>_new/` (e.g. `K03_task3_try2_L_new/`), apart from the live tries; the dashboard lists
 it as its own run. Loading the same clip again replaces that folder once the new tries are saved.
+
+One video per child instead of one clip per try: `python -m scripts.join_child_videos <run>` puts
+every clip of a child back to back in `<run>/joined/<child>_all/raw.mp4` (`--only K03`, `--date
+2026-11-29`). Load that file like any clip: the child is filled in, the window starts afresh where
+the next clip begins, and the tries go to `<out>/<child>_all_new/`. With ffmpeg installed the frames
+are copied as they are; without it the video is written again with OpenCV.
 
 From the terminal:
 
@@ -97,7 +113,7 @@ python -m app.demo --fake              # no webcam needed
 python -m app.main --fake              # whole pipeline once on a fake try
 python -m app.ui --camera 0 --show-score --mode auto   # old start: child stands still in the area
 python -m dashboard                    # look through saved tries at localhost:8765
-python rescore.py runs/<date>          # score saved tries again, should match
+python rescore.py runs/<date>          # score saved tries again, should match (stands and jumps saved before 2026-12-23 can differ)
 ```
 
 Saved tries end up in `runs/`: one JSON per try plus a `log.csv`. That folder is gitignored.

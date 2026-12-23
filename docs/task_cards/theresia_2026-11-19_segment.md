@@ -36,6 +36,7 @@ seconds → `"idle" | "ready" | "start" | "recording" | "end"`.
 - end found in the clip itself 1/27 (the clips are cut right after the movement)
 - end with a SIMULATED 2 s tail: leaving **25/27**, holding still **19/27**
 - the 6 fake tries (tasks 1-3, legs L/R) still give one start and one end each
+- since 2026-12-23 0/27 and 17/27: two of these ends came while the foot was still up, only hidden behind the standing leg
 
 **Misses:**
 | Clip | Miss | Reason |

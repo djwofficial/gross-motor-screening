@@ -66,6 +66,13 @@ class ChildTracker:
         self.pinned = True
         return True
 
+    def start_on(self, person: np.ndarray, t: float | None = None) -> bool:
+        """Lock on this person (25, 3) as if the tracker had chosen them: unlike pin, the lock is
+        dropped when they are lost for longer than lost_s. False without a usable anchor."""
+        ok = self.pin(person, t)
+        self.pinned = False
+        return ok
+
     def unpin(self) -> None:
         """Back to the automatic choice (the best start-line candidate in the next frame)."""
         self.reset()

@@ -24,10 +24,12 @@ Scores: Bad red, Good yellow-green, Perfect green. Every animation runs on time 
 time.monotonic, or the Runner's stream seconds for windows the Runner defines), never on frame
 counts: pose runs at ~8 fps on a CPU.
 
-Size: run_window draws at the screen's own size (set_size(canvas_size(screen_size()))), so the
-fullscreen window has no bars and nothing is stretched (Mac: 1512x982 points). The camera picture
-fills the height; on a 16:10 screen a little of both sides of a 16:9 camera is cut on screen only
-(MAX_SIDE_CROP); pose detection always used the whole picture.
+Size: run_window draws in the shape of the area the fullscreen window really has (window_area),
+so no grey bar is left: OpenCV keeps the picture's shape and fills the rest with grey. On a Mac
+laptop that area is the screen without the notch strip (14 inch: 1512x949 points, not 1512x982);
+on a Full HD monitor the pictures are 1920x1080. The camera picture fills the height; pose
+detection always used the whole picture (MAX_SIDE_CROP cuts a little of the sides on screen only
+when the shapes differ).
 
 render() only reads the Runner, never changes it (animation state lives here, in _ANIM). With
 show_score=False it never reads runner.live or runner.result, so no score can reach the screen in
@@ -49,6 +51,7 @@ from threading import local
 
 import numpy as np
 
+from app.observe import EXTRA, FOOT_UP, observe
 from app.session import AGE_RANGE_MONTHS, age_in_range, prediction_confidence_text
 from common import body25 as b
 from model.predict import CHECK_BY_TEACHER_BELOW
@@ -79,7 +82,9 @@ BOX_IN_S = 0.6  # result box opens
 BOX_OUT_S = 0.5  # result box closes and flies into the sidebar
 VERDICT_S = 1.0
 STATS_FADE_S = 0.2
-STATS_HOLD_S = 1.7
+STATS_HOLD_S = 4.5  # time to read up to 10 rows (a presentation choice; was 2.2 for 2 rows)
+STAT_ROW_GAP_S = 0.09  # the rows of the result card come in one after another, top first
+STAT_ROW_IN_S = 0.16
 STATS_START_S = BOX_IN_S + VERDICT_S
 BOX_SHOW_S = STATS_START_S + STATS_FADE_S + STATS_HOLD_S + BOX_OUT_S
 SPLASH_S = 2.0
@@ -129,12 +134,141 @@ def screen_size() -> tuple[int, int] | None:
 
 
 def canvas_size(screen: tuple[int, int]) -> tuple[int, int]:
-    """The drawing size for a screen: its own shape, MIN..MAX_CANVAS_H tall, even numbers."""
+    """The drawing size for a screen or window area: its shape, MIN..MAX_CANVAS_H tall.
+
+    Both numbers are even (ui.mp4 needs that). An area like 1512x949 has no even size of exactly
+    its shape, so a slightly smaller one that matches best is used (1504x944), not a grey line."""
     w, h = screen
-    k = min(1.0, MAX_CANVAS_H / h)
-    if h * k < MIN_CANVAS_H:
-        k = MIN_CANVAS_H / h
-    return int(round(w * k / 2)) * 2, int(round(h * k / 2)) * 2
+    top = int(round(min(max(h, MIN_CANVAS_H), MAX_CANVAS_H) / 2)) * 2
+    best, best_err = (0, 0), math.inf
+    for ch in range(top, max(top - 40, MIN_CANVAS_H - 1), -2):
+        cw = int(round(w * ch / h / 2)) * 2
+        err = abs(cw * h - w * ch) / (w * ch)
+        if err < best_err - 1e-9:
+            best, best_err = (cw, ch), err
+    return best
+
+
+@lru_cache(maxsize=1)
+def _mac_window_api():
+    """CoreGraphics and CoreFoundation with the few signatures window_area needs."""
+    import ctypes
+    import ctypes.util
+
+    ptr = ctypes.c_void_p
+    cg = ctypes.CDLL(ctypes.util.find_library("CoreGraphics"))
+    cf = ctypes.CDLL(ctypes.util.find_library("CoreFoundation"))
+    for fn, res, args in (
+        (cg.CGWindowListCopyWindowInfo, ptr, [ctypes.c_uint32, ctypes.c_uint32]),
+        (
+            cf.CFPropertyListCreateData,
+            ptr,
+            [ptr, ptr, ctypes.c_long, ctypes.c_ulong, ptr],
+        ),
+        (cf.CFDataGetLength, ctypes.c_long, [ptr]),
+        (cf.CFDataGetBytePtr, ptr, [ptr]),
+        (cf.CFRelease, None, [ptr]),
+    ):
+        fn.restype, fn.argtypes = res, args
+    return cg, cf
+
+
+def window_area() -> tuple[int, int] | None:
+    """Size in points of this program's biggest window on screen now (Mac only), or None.
+
+    cv2.getWindowImageRect gives the picture's size there, not the window's, and the fullscreen
+    window is smaller than the screen on a laptop with a notch, so macOS itself is asked."""
+    if sys.platform != "darwin":
+        return None
+    import ctypes
+    import plistlib
+
+    try:
+        cg, cf = _mac_window_api()
+        wins = cg.CGWindowListCopyWindowInfo(1, 0)  # 1 = kCGWindowListOptionOnScreenOnly
+        if not wins:
+            return None
+        data = cf.CFPropertyListCreateData(None, wins, 200, 0, None)  # 200 = binary plist
+        cf.CFRelease(wins)
+        if not data:
+            return None
+        raw = ctypes.string_at(cf.CFDataGetBytePtr(data), cf.CFDataGetLength(data))
+        cf.CFRelease(data)
+        sizes = [
+            (int(w["kCGWindowBounds"]["Width"]), int(w["kCGWindowBounds"]["Height"]))
+            for w in plistlib.loads(raw)
+            if w.get("kCGWindowOwnerPID") == os.getpid()
+        ]
+    except (OSError, AttributeError, TypeError, KeyError, ValueError):
+        return None
+    w, h = max(sizes, key=lambda s: s[0] * s[1], default=(0, 0))
+    return (w, h) if w >= 640 and h >= 360 else None
+
+
+def _hide_mac_title_bar() -> None:
+    """Hide the title bar macOS lays over the top 28 points of a fullscreen window (Mac only).
+
+    It is a separate window (NSToolbarFullScreenWindow) that can stay there the whole time, over
+    the close button and the status line; a click there now goes to the GUI. The title bar of the
+    normal window (F) is not touched."""
+    if sys.platform != "darwin":
+        return
+    import ctypes
+    import ctypes.util
+
+    ptr = ctypes.c_void_p
+    try:
+        objc = ctypes.CDLL(ctypes.util.find_library("objc"))
+        for fn in (objc.objc_getClass, objc.sel_registerName):
+            fn.restype, fn.argtypes = ptr, [ctypes.c_char_p]
+        objc.object_getClassName.restype = ctypes.c_char_p
+        objc.object_getClassName.argtypes = [ptr]
+
+        def send(obj, name: bytes, *args, res=ptr, types=()):
+            call = ctypes.CFUNCTYPE(res, ptr, ptr, *types)(("objc_msgSend", objc))
+            return call(obj, objc.sel_registerName(name), *args)
+
+        cls = objc.objc_getClass(b"NSApplication")
+        if not cls:
+            return  # no window toolkit loaded (tests)
+        windows = send(send(cls, b"sharedApplication"), b"windows")
+        for i in range(send(windows, b"count", res=ctypes.c_ulong)):
+            win = send(windows, b"objectAtIndex:", i, types=(ctypes.c_ulong,))
+            if b"ToolbarFullScreen" in objc.object_getClassName(win):
+                send(win, b"setAlphaValue:", 0.0, res=None, types=(ctypes.c_double,))
+                send(win, b"setIgnoresMouseEvents:", True, res=None, types=(ctypes.c_bool,))
+    except (OSError, AttributeError, TypeError):
+        return
+
+
+class _WindowFit:
+    """Keeps the canvas in the shape of the window (no grey bars): fullscreen, after F, and on
+    another display. Two equal readings are needed: macOS animates fullscreen."""
+
+    EVERY_S = 0.5
+    TITLE_BAR_H = 28  # points, of a normal Mac window (measured on macOS 27, 2026-12-22)
+
+    def __init__(self):
+        self.last: tuple[int, int] | None = None
+        self.t_next = 0.0
+
+    def update(self, state: str, now: float, fullscreen: bool = True) -> bool:
+        """True when the canvas size changed. Never during a recording: ui.mp4 has one size."""
+        if now < self.t_next:
+            return False
+        self.t_next = now + self.EVERY_S
+        if fullscreen:
+            _hide_mac_title_bar()
+        if state in ("countdown", "recording", "confirm"):
+            return False
+        area = window_area()
+        if area is not None and not fullscreen:
+            area = (area[0], area[1] - self.TITLE_BAR_H)
+        settled, self.last = area is not None and area == self.last, area
+        if not settled or canvas_size(area) == (W, H):
+            return False
+        set_size(*canvas_size(area))
+        return True
 
 
 WINDOW_TITLE = "Gross motor screening"
@@ -157,7 +291,6 @@ GREEN = _bgr("#00ff6a")  # Perfect, ready, ok
 LIME = _bgr("#c6ff3d")  # Good
 RED = _bgr("#ff3355")  # Bad, recording, stop
 AMBER = _bgr("#ffb547")  # warnings only (paused, locked, outside the age range)
-PURPLE = _bgr("#c58cff")  # check by teacher
 LETTERBOX = _bgr("#020308")
 NEUTRAL = _bgr("#0a0f1a")
 SHADOW = _bgr("#000207")
@@ -291,29 +424,41 @@ def _metrics(size: int, weight: str) -> tuple[int, int, float]:
 
 
 @lru_cache(maxsize=4096)
-def measure(s: str, size: int = 16, weight: str = "regular") -> float:
-    """Width of one line of text in pixels."""
-    return float(_font(size, weight).getlength(s))
+def measure(s: str, size: int = 16, weight: str = "regular", tracking: float = 0.0) -> float:
+    """Width of one line of text in pixels; tracking = extra pixels between letters."""
+    f = _font(size, weight)
+    if tracking:
+        return float(sum(f.getlength(ch) for ch in s) + tracking * max(len(s) - 1, 0))
+    return float(f.getlength(s))
 
 
 @lru_cache(maxsize=256)
-def _ink(s: str, size: int, weight: str) -> np.ndarray:
+def _ink(s: str, size: int, weight: str, tracking: float = 0.0) -> np.ndarray:
     """Alpha uint8 (h, w, 1) of one line of text, drawn 2 px in from the left of the line box."""
     from PIL import Image, ImageDraw
 
     f = _font(size, weight)
     asc, desc = f.getmetrics()
-    im = Image.new("L", (max(1, math.ceil(measure(s, size, weight)) + 4), asc + desc), 0)
-    ImageDraw.Draw(im).text((2, 0), s, font=f, fill=255)
+    im = Image.new("L", (max(1, math.ceil(measure(s, size, weight, tracking)) + 4), asc + desc), 0)
+    draw = ImageDraw.Draw(im)
+    if tracking:
+        pen = 2.0
+        for ch in s:
+            draw.text((pen, 0), ch, font=f, fill=255)
+            pen += f.getlength(ch) + tracking
+    else:
+        draw.text((2, 0), s, font=f, fill=255)
     return np.asarray(im, dtype=np.uint8)[..., None]
 
 
 @lru_cache(maxsize=128)
-def _halo(s: str, size: int, weight: str, spread: float = 2.2) -> tuple[np.ndarray, int]:
+def _halo(
+    s: str, size: int, weight: str, spread: float = 2.2, tracking: float = 0.0
+) -> tuple[np.ndarray, int]:
     """A soft halo that follows the letters (blurred ink), and its padding in pixels."""
     import cv2
 
-    ink = _ink(s, size, weight)[..., 0]
+    ink = _ink(s, size, weight, tracking)[..., 0]
     pad = max(3, size // 6)
     big = np.pad(ink, pad)
     halo = cv2.GaussianBlur(big, (0, 0), sigmaX=pad / spread)
@@ -415,6 +560,73 @@ def _chamfer_glow(w: int, h: int, cut: int, spread: int = 8) -> tuple[np.ndarray
     line = np.pad(_chamfer_line(w, h, cut, 2)[..., 0], spread * 2)
     glow = cv2.GaussianBlur(line, (0, 0), sigmaX=spread / 2)
     return cv2.convertScaleAbs(glow, alpha=2.0)[..., None], spread * 2
+
+
+_ALPHA_Q = 24  # frame alphas are cached in steps of 1/24 (invisible, keeps the cache finite)
+_SPRITE_AREA = 160_000  # px incl. glow padding: small frames composite once, big ones layer
+
+
+@lru_cache(maxsize=64)
+def _frame_sprite(
+    w: int, h: int, cut: int, colour, fill, fq: int, lq: int, gq: int
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """frame()'s fill+glow+line composited once: (premultiplied colour + 0.5, 1 - alpha, pad).
+
+    Blending the sprite is one multiply-add over the box instead of three alpha paints."""
+    pad = 16 if gq > 0 else 0
+    alpha = np.zeros((h + 2 * pad, w + 2 * pad, 1), np.float32)
+    pre = np.zeros((h + 2 * pad, w + 2 * pad, 3), np.float32)
+
+    def over(mask: np.ndarray, col, strength: float, off: int) -> None:
+        mh, mw = mask.shape[:2]
+        sl = (slice(off, off + mh), slice(off, off + mw))
+        la = mask.astype(np.float32) * (strength / 255.0)
+        c = np.asarray(col, np.float32)
+        pre[sl] *= 1.0 - la
+        pre[sl] += c * la
+        alpha[sl] *= 1.0 - la
+        alpha[sl] += la
+
+    if fill is not None and fq > 0:
+        over(_chamfer_mask(w, h, cut), fill, fq / _ALPHA_Q, pad)
+    if gq > 0:
+        over(_chamfer_glow(w, h, cut)[0], colour, gq / _ALPHA_Q, 0)
+    if lq > 0:
+        over(_chamfer_line(w, h, cut), colour, lq / _ALPHA_Q, pad)
+    return np.ascontiguousarray(pre + 0.5), np.ascontiguousarray(1.0 - alpha), pad
+
+
+@lru_cache(maxsize=24)
+def _scrim_parts(
+    w: int, h: int, a_left: float, a_right: float, v_feather: int, colour
+) -> tuple[np.ndarray, np.ndarray]:
+    """fade_x as two cached uint8 layers: gain (255 - alpha) and premultiplied colour."""
+    m3 = np.repeat(_fade_x_mask(w, h, a_left, a_right, v_feather), 3, axis=2)
+    gain = np.ascontiguousarray(255 - m3)
+    pre = np.round(np.asarray(colour, np.float32) * (m3.astype(np.float32) / 255.0))
+    return gain, pre.astype(np.uint8)
+
+
+@lru_cache(maxsize=16)
+def _fade_parts(
+    w: int, h: int, a_top: float, a_bottom: float, colour
+) -> tuple[np.ndarray, np.ndarray]:
+    """fade as two cached uint8 layers: gain (255 - alpha) and premultiplied colour."""
+    a = np.round(_fade_ramp(h, a_top, a_bottom) * 255.0).astype(np.uint16)
+    a3 = np.broadcast_to(a, (h, w, 3))
+    gain = np.ascontiguousarray(255 - a3).astype(np.uint8)
+    pre = np.round(np.asarray(colour, np.float32) * (a3.astype(np.float32) / 255.0))
+    return gain, pre.astype(np.uint8)
+
+
+def _apply_scrim(reg: np.ndarray, gain: np.ndarray, pre: np.ndarray) -> None:
+    """reg = reg * gain/255 + pre, in uint8 with cv2 (SIMD): much faster than a float blend."""
+    import cv2
+
+    src = np.ascontiguousarray(reg)
+    cv2.multiply(src, np.ascontiguousarray(gain), dst=src, scale=1 / 255)
+    cv2.add(src, np.ascontiguousarray(pre), dst=src)
+    reg[:] = src
 
 
 @lru_cache(maxsize=16)
@@ -530,6 +742,15 @@ def _approach(old: np.ndarray, new: np.ndarray, dt: float, tau: float = BAR_TAU_
 # ---------------------------------------------------------------------- canvas
 
 
+@lru_cache(maxsize=256)
+def _blend_table(colour, alpha: int, scale: float) -> np.ndarray:
+    """What Canvas.paint makes of every pixel value 0..255 under one alpha, for cv2.LUT."""
+    strip = Canvas(256, 1, bg=None)
+    strip.img[:] = np.arange(256, dtype=np.uint8)[None, :, None]
+    strip.paint(0, 0, np.full((1, 256, 1), alpha, np.uint8), colour, scale)
+    return strip.img
+
+
 class _CanvasWorkspace(local):
     """Reusable pixel buffers owned by the live window or the replay thread."""
 
@@ -566,7 +787,6 @@ class Canvas:
             if bg is not None:  # None: the caller paints every pixel (render: _video)
                 self.img[:] = bg
         self.texts: list[str] = []
-        self.review_visible = False
 
     def paint(self, x: int, y: int, alpha: np.ndarray, colour, scale: float = 1.0) -> None:
         """Blend colour into img at (x, y) with alpha (h, w, 1); clipped to the picture."""
@@ -600,6 +820,26 @@ class Canvas:
         buf += 0.5
         np.copyto(reg, buf, casting="unsafe")
 
+    def paint_panel(self, x: int, y: int, alpha: np.ndarray, colour, scale: float, edge: int):
+        """paint() for a large mask that has one value further than edge pixels from its border
+        (a panel's fill, shadow, glow or outline): blends the border and sends the inside through
+        a table. The pixels are the same as paint()'s, for a fraction of the work."""
+        import cv2
+
+        h, w = alpha.shape[:2]
+        if scale <= 0 or min(w, h) <= 2 * edge:
+            self.paint(x, y, alpha, colour, scale)
+            return
+        low, right = h - edge, w - edge
+        self.paint(x, y, alpha[:edge], colour, scale)
+        self.paint(x, y + low, alpha[low:], colour, scale)
+        self.paint(x, y + edge, alpha[edge:low, :edge], colour, scale)
+        self.paint(x + right, y + edge, alpha[edge:low, right:], colour, scale)
+        inside = int(alpha[h // 2, w // 2, 0])
+        reg = self.img[max(y + edge, 0) : max(y + low, 0), max(x + edge, 0) : max(x + right, 0)]
+        if inside and reg.size:
+            reg[:] = cv2.LUT(reg, _blend_table(tuple(colour), inside, scale))
+
     def text(
         self,
         x,
@@ -614,18 +854,20 @@ class Canvas:
         glow: float = 0.0,
         neon: float = 0.0,
         record: bool = True,
+        tracking: float = 0.0,
     ):
         """anchor: l/c/r then t (top of the line box), m (middle of capitals) or b (baseline).
 
         glow (0..1): a soft dark halo around the letters, so text reads on any picture.
         neon (0..1): a soft halo in the text's own colour (the HUD glow).
+        tracking: extra pixels between letters (uppercase HUD labels read better spaced out).
         alpha 0 draws nothing but still records the string (record=False: never recorded)."""
         s = str(s)
         if not s:
             return 0.0
         if record:
             self.texts.append(s)
-        w = measure(s, size, weight)
+        w = measure(s, size, weight, tracking)
         if alpha <= 0:
             return w
         asc, _desc, mid = _metrics(size, weight)
@@ -637,15 +879,15 @@ class Canvas:
             y -= mid
         elif anchor[1] == "b":
             y -= asc
-        ink = _ink(s, size, weight)
+        ink = _ink(s, size, weight, tracking)
         px, py = int(round(x)) - 2, int(round(y))
         if glow > 0:
-            halo, pad = _halo(s, size, weight)
+            halo, pad = _halo(s, size, weight, tracking=tracking)
             self.paint(px - pad, py - pad + max(1, size // 24), halo, SHADOW, glow * alpha)
         if shadow:
             self.paint(px + 1, py + 1, ink, SHADOW, 0.75 * alpha)
         if neon > 0:
-            halo, pad = _halo(s, size, weight, 1.2)
+            halo, pad = _halo(s, size, weight, 1.2, tracking)
             self.paint(px - pad, py - pad, halo, colour, 0.55 * neon * alpha)
         self.paint(px, py, ink, colour, min(alpha, 1.0))
         return w
@@ -689,13 +931,37 @@ class Canvas:
         if w < 4 or h < 4:
             return
         cut = int(max(0, min(cut, w // 3, h // 3)))
-        if fill is not None and fill_alpha > 0:
-            self.paint(x, y, _chamfer_mask(w, h, cut), fill, fill_alpha)
-        if glow > 0 and w * h < 2_000_000:
+        glow_ok = glow > 0 and w * h < 2_000_000
+        gq = int(round(_clip01(glow) * _ALPHA_Q)) if glow_ok else 0
+        pad = 16 if gq > 0 else 0
+        if (w + 2 * pad) * (h + 2 * pad) <= _SPRITE_AREA:
+            fq = 0 if fill is None else int(round(_clip01(fill_alpha) * _ALPHA_Q))
+            lq = int(round(_clip01(line_alpha) * _ALPHA_Q))
+            pre, inv_a, pad = _frame_sprite(
+                w, h, cut, tuple(colour), None if fill is None else tuple(fill), fq, lq, gq
+            )
+            self.sprite(x - pad, y - pad, pre, inv_a)
+            return
+        if fill is not None and fill_alpha > 0:  # big frames: layered (the sprite would be MBs)
+            self.paint_panel(x, y, _chamfer_mask(w, h, cut), fill, fill_alpha, cut + 2)
+        if glow_ok:
             g, pad = _chamfer_glow(w, h, cut)
-            self.paint(x - pad, y - pad, g, colour, glow)
+            self.paint_panel(x - pad, y - pad, g, colour, glow, cut + 2 * pad)
         if line_alpha > 0:
-            self.paint(x, y, _chamfer_line(w, h, cut), colour, line_alpha)
+            self.paint_panel(x, y, _chamfer_line(w, h, cut), colour, line_alpha, cut + 2)
+
+    def sprite(self, x: int, y: int, pre: np.ndarray, inv_a: np.ndarray) -> None:
+        """Blend a premultiplied overlay in one pass: img = img * inv_a + pre."""
+        h, w = pre.shape[:2]
+        ih, iw = self.img.shape[:2]
+        xa, ya, xb, yb = max(x, 0), max(y, 0), min(x + w, iw), min(y + h, ih)
+        if xa >= xb or ya >= yb:
+            return
+        reg = self.img[ya:yb, xa:xb]
+        buf = _CANVAS_WORKSPACE.blend_buffer(yb - ya, xb - xa)
+        np.multiply(reg, inv_a[ya - y : yb - y, xa - x : xb - x], out=buf)
+        buf += pre[ya - y : yb - y, xa - x : xb - x]
+        np.copyto(reg, buf, casting="unsafe")
 
     def round_corners(self, x, y, w, h, r, bg=BG):
         """Cut the corners of a picture already drawn at (x, y, w, h) back to bg."""
@@ -715,22 +981,25 @@ class Canvas:
 
     def fade(self, x, y, w, h, colour, a_top: float, a_bottom: float):
         """Vertical eased fade of colour over the picture."""
+        x, y, w, h = int(x), int(y), int(w), int(h)
         ih, iw = self.img.shape[:2]
         xa, ya, xb, yb = max(x, 0), max(y, 0), min(x + w, iw), min(y + h, ih)
         if xa >= xb or ya >= yb:
             return
-        rh, rw = yb - ya, xb - xa
-        buf = _CANVAS_WORKSPACE.blend_buffer(rh, rw)
-        reg = self.img[ya:yb, xa:xb]
-        np.subtract(np.asarray(colour, np.float32), reg, out=buf)
-        buf *= _fade_ramp(h, a_top, a_bottom)[ya - y : yb - y]
-        buf += reg
-        buf += 0.5
-        np.copyto(reg, buf, casting="unsafe")
+        gain, pre = _fade_parts(w, h, a_top, a_bottom, tuple(colour))
+        sub = (slice(ya - y, yb - y), slice(xa - x, xb - x))
+        _apply_scrim(self.img[ya:yb, xa:xb], gain[sub], pre[sub])
 
     def fade_x(self, x, y, w, h, colour, a_left: float, a_right: float, v_feather: int = 56):
         """Soft 2D feathered horizontal scrim (smooth on top/bottom too, zero hard edges)."""
-        self.paint(x, y, _fade_x_mask(w, h, a_left, a_right, v_feather), colour)
+        x, y, w, h = int(x), int(y), int(w), int(h)
+        ih, iw = self.img.shape[:2]
+        xa, ya, xb, yb = max(x, 0), max(y, 0), min(x + w, iw), min(y + h, ih)
+        if xa >= xb or ya >= yb:
+            return
+        gain, pre = _scrim_parts(w, h, a_left, a_right, v_feather, tuple(colour))
+        sub = (slice(ya - y, yb - y), slice(xa - x, xb - x))
+        _apply_scrim(self.img[ya:yb, xa:xb], gain[sub], pre[sub])
 
     def dot(self, cx, cy, r, colour):
         import cv2
@@ -844,6 +1113,14 @@ class _Anim:
     summary_since: float = -1e9
     cam_key: tuple | None = None
     cam_stage: np.ndarray | None = None
+    row_rects: list = field(default_factory=list)  # (x, y, w, h, result) of the sidebar
+    hold: bool = False  # a click on the visible result card freezes it until the next click
+    hold_since: float = -1e9
+    card_rect: tuple | None = None  # the visible result card, for the hold click
+    popup: dict | None = None  # a landed result reopened from the sidebar
+    popup_since: float = -1e9
+    popup_rect: tuple | None = None
+    popup_buttons: list = field(default_factory=list)  # (x, y, w, h, click key) on the popup
 
 
 _ANIM: weakref.WeakKeyDictionary[object, _Anim] = weakref.WeakKeyDictionary()
@@ -970,8 +1247,12 @@ def _ui_hidden(c) -> bool:
 def buttons(runner) -> list[Button]:
     """Bottom keyboard strip for the current state. Pure: the same Runner gives the same items."""
     c = runner.ctrl
+    if getattr(runner, "replay", None) is not None:
+        from app import replay
+
+        return replay.buttons(runner.replay)
     if c.stop_requested:
-        return _stop_buttons()
+        return _stop_buttons(bool(getattr(runner, "whole_video", False)))
     if _ui_hidden(c):
         right = [Button("H", "Show UI", "H", "ghost")]
         _place([], right, 12)
@@ -980,7 +1261,29 @@ def buttons(runner) -> list[Button]:
     left: list[Button] = []
     right: list[Button] = []
     can_load = bool(getattr(runner, "can_load_video", False))
-    if st == "setup":
+    done = getattr(runner, "video_done", None) if st == "idle" else None
+    if done:  # the loaded video is over: only another video or quit make sense
+        n = int(getattr(runner, "video_saved", 0))
+        saved = f"{n} ATTEMPT{'' if n == 1 else 'S'} SAVED" if n else "NOTHING SAVED"
+        left.append(Button(None, f"VIDEO {done.upper()} · {saved}", kind="label", colour=DIM))
+        right.append(Button("H", "Hide UI", "H"))
+        if _can_replay(runner):
+            right.append(Button("W", "Replay", "W"))
+        if can_load:
+            right.append(Button("Q", "Quit", "Q", "danger"))
+            right.append(Button("LOAD_VIDEO", "Load video", "O", "primary"))
+        else:
+            right.append(Button("Q", "Quit", "Q", "primary", RED))
+    elif getattr(runner, "video_waiting", False) and st != "setup":
+        left.append(Button(None, "VIDEO LOADED · HOLDING ON ITS FIRST FRAME", kind="label"))
+        right.append(Button("H", "Hide UI", "H"))
+        if can_load:
+            right.append(Button("LOAD_VIDEO", "Load video", "O"))
+        right += [
+            Button("Q", "Quit", "Q", "danger"),
+            Button("SPACE", "Play video", "Space", "primary", GREEN),
+        ]
+    elif st == "setup":
         left.append(Button(None, "Type with keyboard · Tab / Enter next", kind="label"))
         nxt = "Continue" if c.field == 2 else "Next"
         if can_load:
@@ -1037,7 +1340,8 @@ def buttons(runner) -> list[Button]:
     else:
         task = c.choice_task if st == "confirm" else c.preset_task
         leg = c.choice_leg if st == "confirm" else c.preset_leg
-        left.append(Button(None, "TASK" if task else "TASK · AUTO", kind="label"))
+        auto = not task and st != "confirm"
+        left.append(Button(None, "TASK · AUTO" if auto else "TASK", kind="label"))
         for k in (1, 2, 3):
             left.append(
                 Button(str(k), TASK_SHORT[k], str(k), "seg", selected=task == k, group="task")
@@ -1056,7 +1360,9 @@ def buttons(runner) -> list[Button]:
             ]
         else:
             right += _idle_or_recording_buttons(c, st, show_pause=False)
-    if st in ("idle", "ready") and can_load:
+    if st in ("idle", "ready") and not done and _can_replay(runner):
+        right.insert(0, Button("W", "Replay", "W"))
+    if st in ("idle", "ready") and can_load and not done:
         right.insert(0, Button("LOAD_VIDEO", "Load video", "O"))
     if st in ("idle", "ready") and c.consent == 3 and getattr(runner, "microphone", None):
         enabled = runner.mic_enabled
@@ -1075,6 +1381,53 @@ def buttons(runner) -> list[Button]:
         if _place(left, right, pad):
             break
     return [btn for btn in left + right if btn.kind != "gap"]
+
+
+def cards_waiting(runner) -> bool:
+    """True while a result card shows or waits: a replay would cut the card out of ui.mp4."""
+    a = _ANIM.get(runner)
+    if a is None or a.presentation_id != getattr(runner, "presentation_id", None):
+        return False
+    return a.active_result is not None or bool(a.pending)
+
+
+def _can_replay(runner) -> bool:
+    paths = getattr(runner, "replay_paths", None)
+    return paths is not None and bool(paths()) and not cards_waiting(runner)
+
+
+def _row_hit(runner, x, y):
+    """A click on a saved attempt in the sidebar: ("POPUP", its result), or None."""
+    a = _ANIM.get(runner)
+    if a is None or not _can_replay(runner):
+        return None
+    for rx, ry, rw, rh, r in a.row_rects:
+        if rx <= x < rx + rw and ry <= y < ry + rh:
+            return "POPUP", r
+    return None
+
+
+def _card_hit(runner, x, y):
+    """A click on the visible result card (hold) or on the open popup; None lets others try.
+
+    While the popup is open every click lands here, so a click beside it closes it instead of
+    picking a person in the video."""
+    a = _ANIM.get(runner)
+    if a is None:
+        return None
+    if a.popup is not None:
+        for bx, by, bw, bh, key in a.popup_buttons:
+            if bx <= x < bx + bw and by <= y < by + bh:
+                return key
+        r = a.popup_rect
+        if r is not None and r[0] <= x < r[0] + r[2] and r[1] <= y < r[1] + r[3]:
+            return ("POPUP_KEEP",)
+        return ("POPUP_CLOSE",)
+    r = a.card_rect
+    if a.active_result is not None and r is not None:
+        if r[0] <= x < r[0] + r[2] and r[1] <= y < r[1] + r[3]:
+            return ("CARD_HOLD",)
+    return None
 
 
 def _idle_or_recording_buttons(c, st: str, *, show_pause: bool = False) -> list[Button]:
@@ -1423,7 +1776,6 @@ def ankles_on_plate(runner, quad: np.ndarray | None = None) -> bool:
 
 def _floor_plate(cv: Canvas, runner, now: float) -> None:
     """The start area as a fake-3D plate lying on the floor (+ the ~50 % height guide)."""
-    from live.start_area import standing_guide_lines
 
     quad = plate_quad(runner)
     if quad[2, 0] - quad[3, 0] < 8 or quad[2, 1] - quad[0, 1] < 4:
@@ -1475,9 +1827,12 @@ def _floor_plate(cv: Canvas, runner, now: float) -> None:
     label = "Start area" if custom else "Start area (guide)"
     cv.text(quad[0, 0], quad[0, 1] - 8, label, 14, "semibold", col, "lb", shadow=True)
     if ready:
+        # a narrow plate (a portrait clip) has no room for both on one line: READY goes above
+        room = float(quad[1, 0] - quad[0, 0])
+        stacked = measure(label, 14, "semibold") + measure("READY", 24, "display") + 14 > room
         cv.text(
             float(quad[1, 0]),
-            float(quad[1, 1]) - 8,
+            float(quad[1, 1]) - (30 if stacked else 8),
             "READY",
             24,
             "display",
@@ -1488,6 +1843,16 @@ def _floor_plate(cv: Canvas, runner, now: float) -> None:
             neon=0.8,
         )
 
+
+def _height_guide(cv: Canvas, runner) -> None:
+    """The ~50 % height line of the start area; drawn after the stick figure so its label stays
+    readable where the two cross."""
+    from live.start_area import standing_guide_lines
+
+    quad = plate_quad(runner)
+    if quad[2, 0] - quad[3, 0] < 8 or quad[2, 1] - quad[0, 1] < 4:
+        return
+    raw, _custom = _start_box(runner)
     fw, fh = runner.frame_size
     y_head, _ = standing_guide_lines((fw, fh), raw)
     _s, _dw, _dh, _ox, oy = _stage_transform(runner.frame_size)
@@ -1538,14 +1903,15 @@ def _video(cv: Canvas, runner, view: str, now: float, a: _Anim | None = None) ->
                 a.cam_key = key
     else:
         np.copyto(area, _backdrop())
-    if runner.ctrl.state in ("readiness", "idle", "ready", "countdown") and not _ui_hidden(
-        runner.ctrl
-    ):
+    plate = _show_floor_plate(runner)
+    if plate:
         _floor_plate(cv, runner, now)
     if runner.last_points is not None:
         pts = runner.last_points.copy()
         pts[:, 0] = np.where(pts[:, 2] > 0, fw - pts[:, 0], 0)
         draw_skeleton(area, pts, s, ox, oy)
+    if plate:
+        _height_guide(cv, runner)
 
 
 # ---------------------------------------------------------------------- top bar and window frame
@@ -1586,6 +1952,14 @@ def _recording_seconds(runner) -> float:
     return float(buf[-1][0] - buf[0][0])
 
 
+def _state_colour(runner) -> tuple[int, int, int]:
+    """The state's colour; a video being played is not a recording, so it is not red."""
+    c = runner.ctrl
+    if c.state == "recording" and getattr(runner, "whole_video", False):
+        return ACCENT
+    return STATE_COLOURS.get(c.state, DIM)
+
+
 def _top_bar(cv: Canvas, runner, now: float) -> None:
     c = runner.ctrl
     cv.fade(VX, VY, VW, 110, BG, 0.9, 0.0)
@@ -1609,7 +1983,9 @@ def _top_bar(cv: Canvas, runner, now: float) -> None:
         x0 += close.w + 10
     cv.poly([(x0, cy - 9), (x0 + 9, cy - 9), (x0, cy)], ACCENT, 1.0, thickness=-1)
     title = "GROSS MOTOR SCREENING"
-    w_title = cv.text(x0 + 16, cy, title, 15, "display", TEXT, "lm", shadow=True, neon=0.3)
+    w_title = cv.text(
+        x0 + 16, cy, title, 15, "display", TEXT, "lm", shadow=True, neon=0.3, tracking=2.5
+    )
     limit = x0 + 16 + w_title + 24
 
     paused = c.state == "idle" and bool(getattr(c, "paused", False))
@@ -1617,9 +1993,15 @@ def _top_bar(cv: Canvas, runner, now: float) -> None:
         colour, name = AMBER, "Gesture paused" if c.mode == "gesture" else "Auto paused"
         dot_col = AMBER
     else:
-        colour = STATE_COLOURS.get(c.state, DIM)
+        colour = _state_colour(runner)
         name = STATE_NAMES.get(c.state, c.state)
-        if c.state == "recording":
+        if done := getattr(runner, "video_done", None):
+            name = f"Video {done}"
+        elif c.state == "recording" and getattr(runner, "whole_video", False):
+            length = getattr(runner, "video_length_s", None)  # a video plays, nothing records
+            total = f" / {length:.1f}" if length else ""
+            name = f"Playing  {_recording_seconds(runner):4.1f}{total} s"
+        elif c.state == "recording":
             name = f"{name}  {_recording_seconds(runner):4.1f} s"
         pulse = c.state != "recording" or (now % 1.0) < 0.6
         dot_col = colour if pulse else TEXT
@@ -1637,7 +2019,7 @@ def _top_bar(cv: Canvas, runner, now: float) -> None:
             items.append(("Mic unavailable", AMBER, AMBER, "semibold"))
         elif microphone.active:
             items.append(("Mic recording", RED, RED, "semibold"))
-    if c.state != "recording":
+    if c.state != "recording" and not getattr(runner, "video_done", None):
         fps = runner.fps() if hasattr(runner, "fps") else 0.0
         mode = MODE_NAMES.get(c.mode, c.mode)
         if fps > 0:
@@ -1678,7 +2060,7 @@ def _window_frame(cv: Canvas, colour, alpha: float = 1.0) -> None:
 
 
 def _panel(cv: Canvas, x, y, w, h, alpha=0.90, colour=ACCENT):
-    cv.paint(int(x) + 4, int(y) + 8, _chamfer_mask(int(w), int(h), 18), SHADOW, 0.5)
+    cv.paint_panel(int(x) + 4, int(y) + 8, _chamfer_mask(int(w), int(h), 18), SHADOW, 0.5, 20)
     cv.frame(x, y, w, h, 18, colour, fill=SURFACE, fill_alpha=alpha, line_alpha=0.85, glow=0.5)
     _brackets(cv, x - 6, y - 6, w + 12, h + 12, 22, colour, corners=("tr", "bl"), th=2)
 
@@ -1688,11 +2070,11 @@ def _stop_rect() -> tuple[int, int, int, int]:
     return VX + (VW - w) // 2, VY + (VH - h) // 2, w, h
 
 
-def _stop_buttons() -> list[Button]:
+def _stop_buttons(video: bool = False) -> list[Button]:
     x, y, w, _h = _stop_rect()
     btns = [
         Button("Y", "Stop", "Y", "danger", RED),
-        Button("N", "Keep recording", "N", "primary", GREEN),
+        Button("N", "Keep playing" if video else "Keep recording", "N", "primary", GREEN),
     ]
     gap = 16
     widths = [_width(btn) + 16 for btn in btns]
@@ -1703,12 +2085,14 @@ def _stop_buttons() -> list[Button]:
     return btns
 
 
-def _stop_confirmation(cv: Canvas) -> None:
+def _stop_confirmation(cv: Canvas, video: bool = False) -> None:
     cv.dim(VX, VY, VW, VH, 0.35)
     x, y, w, h = _stop_rect()
     _panel(cv, x, y, w, h, 0.96, AMBER)
-    cv.text(x + w / 2, y + 42, "Stop recording?", 32, "bold", TEXT, "cm")
-    cv.text(x + w / 2, y + 88, "Recording continues until you confirm.", 18, "medium", DIM, "cm")
+    head = "Stop the video?" if video else "Stop recording?"
+    sub = "The video keeps playing" if video else "Recording continues"
+    cv.text(x + w / 2, y + 42, head, 32, "bold", TEXT, "cm")
+    cv.text(x + w / 2, y + 88, f"{sub} until you confirm.", 18, "medium", DIM, "cm")
 
 
 def _setup_field_boxes(c) -> tuple[int, int, int, int, list[tuple[int, int, int, int]], list[str]]:
@@ -2025,16 +2409,8 @@ def _countdown_overlay(cv: Canvas, runner, now: float) -> None:
         gw = measure(digit, size, "display") + 60
         _glitch(cv, cx - gw / 2, cy - size * 0.6, gw, size * 1.2, glitch, int(now * 30) + n)
     cv.text(cx, cy + r + 40, "Get ready", 26, "bold", ACCENT, "ct", shadow=True, neon=0.5)
-    cv.text(
-        cx,
-        cy + r + 74,
-        "Recording starts at 0 · Backspace cancels",
-        15,
-        "medium",
-        DIM,
-        "ct",
-        shadow=True,
-    )
+    # on the message line: right under the ring it crossed the edge of the floor plate
+    _toast(cv, "Recording starts at 0 · Backspace cancels")
 
 
 def _go_overlay(cv: Canvas, a: _Anim, now: float) -> None:
@@ -2067,6 +2443,10 @@ def _task_content(runner, show_score: bool) -> tuple | None:
     Testing mode (show_score False) uses only the Controller: the task set by key, else
     'TASK ?'. It never reads runner.detect or runner.live."""
     c = runner.ctrl
+    if done := getattr(runner, "video_done", None):
+        n = int(getattr(runner, "video_saved", 0))
+        saved = f"{n} ATTEMPT{'' if n == 1 else 'S'} SAVED" if n else "NOTHING SAVED"
+        return "done", done, saved, DIM
     if runner.last_points is None:
         return "lost", None, "Waiting for pose", AMBER
     if not _in_attempt(runner):
@@ -2093,6 +2473,19 @@ def _task_content(runner, show_score: bool) -> tuple | None:
     return None, None, "Detecting…", ACCENT
 
 
+def _show_floor_plate(runner) -> bool:
+    """The start-area plate shows while waiting for an attempt. A video is one long recording,
+    so there it shows between attempts (no attempt in progress), like live between recordings."""
+    c = runner.ctrl
+    if _ui_hidden(c) or getattr(runner, "video_done", None):
+        return False
+    if c.state in ("readiness", "idle", "ready", "countdown"):
+        return True
+    return (
+        c.state == "recording" and getattr(runner, "whole_video", False) and not _in_attempt(runner)
+    )
+
+
 def _in_attempt(runner) -> bool:
     splitter = getattr(runner, "splitter", None)
     if splitter is not None:
@@ -2109,16 +2502,30 @@ def _task_panel_rect() -> tuple[int, int, int, int]:
 
 def _task_panel_text(cv: Canvas, content: tuple, x, y, w, alpha: float, record: bool) -> None:
     task, leg, sub, col = content
-    if task == "idle":
+    if task == "done":  # (done, how it ended, what was saved, colour)
+        head, name, sub = f"VIDEO {leg.upper()}", sub, ""
+    elif task == "idle":
         head, name = "IDLE", "WAITING FOR MOVEMENT"
     elif task == "lost":
         head, name = "TRACKING LOST", "MOVE INTO VIEW"
     else:
         head = f"TASK {task}" if task else "TASK ?"
         name = _task_name(task, leg) if task else "ANALYZING MOVEMENT"
-    size = min(34, int(34 * (w - 40) / max(measure(head, 34, "display"), 1)))
-    cv.text(x + 20, y + 16, head, size, "display", TEXT, "lt", alpha, neon=0.6, record=record)
-    cv.text(x + 20, y + 60, name, 17, "bold", ACCENT, "lt", alpha, record=record)
+    size = min(34, int(34 * (w - 40) / max(measure(head, 34, "display", 1.5), 1)))
+    cv.text(
+        x + 20,
+        y + 16,
+        head,
+        size,
+        "display",
+        TEXT,
+        "lt",
+        alpha,
+        neon=0.6,
+        record=record,
+        tracking=1.5,
+    )
+    cv.text(x + 20, y + 60, name, 17, "bold", ACCENT, "lt", alpha, record=record, tracking=1.0)
     cv.text(x + w - 16, y + 84, sub, 14, "semibold", col, "rt", alpha, record=record)
 
 
@@ -2174,11 +2581,19 @@ def _eval_bar(cv: Canvas, runner, a: _Anim, now: float) -> None:
         a.bar = target.copy() if a.bar is None else _approach(a.bar, target, dt)
     x, y, bw, bh = _eval_meter_geometry(runner.ctrl.consent)
     cv.frame(x - 5, y - 5, bw + 10, bh + 10, 6, ACCENT, fill=BG, fill_alpha=0.75, glow=0.4)
-    cv.text(x + bw / 2, y - 14, "EVAL", 12, "bold", ACCENT, "cb", shadow=True)
+    cv.text(x + bw / 2, y - 14, "EVAL", 12, "bold", ACCENT, "cb", shadow=True, tracking=2.0)
     if a.bar is None or target is None or float(np.sum(a.bar)) <= 1e-6:
         msg = live.get("error") if live else None
         cv.text(
-            x + bw + 14, y + bh / 2, "WAITING FOR A CLEAR VIEW", 13, "bold", DIM, "lm", shadow=True
+            x + bw + 14,
+            y + bh / 2,
+            "WAITING FOR A CLEAR VIEW",
+            13,
+            "bold",
+            DIM,
+            "lm",
+            shadow=True,
+            tracking=1.2,
         )
         if msg:
             cv.text(x + bw + 14, y + bh / 2 + 18, msg, 12, "regular", FAINT, "lm", shadow=True)
@@ -2202,7 +2617,17 @@ def _eval_bar(cv: Canvas, runner, a: _Anim, now: float) -> None:
         [(x + bw + 8, ly), (x + bw + 15, ly - 6), (x + bw + 15, ly + 6)], col, 1.0, thickness=-1
     )
     cv.text(x + bw + 20, ly, f"{target[lead]:.0%}", 34, "bold", col, "lm", glow=0.8, neon=0.5)
-    cv.text(x + bw + 20, ly + 28, SCORE_NAMES[lead].upper(), 20, "bold", col, "lm", glow=0.8)
+    cv.text(
+        x + bw + 20,
+        ly + 28,
+        SCORE_NAMES[lead].upper(),
+        20,
+        "bold",
+        col,
+        "lm",
+        glow=0.8,
+        tracking=1.2,
+    )
 
 
 # ---------------------------------------------------------------------- result box and sidebar
@@ -2232,50 +2657,58 @@ def _result_confidence(cv: Canvas, x, y, r, *, anchor="lm", size=16, alpha=1.0, 
     review = _result_review(r.get("confidence"))
     text = caption + confidence + ("  !" if review else "")
     cv.text(x, y, text, size, "semibold", RED if review else TEXT, anchor, alpha)
-    if review and alpha > 0:
-        cv.review_visible = True
 
 
 @dataclass
 class _Stat:
+    """One measured row of the result card; answer: YES / NO to the question in the label."""
+
     label: str
     value: float | None
     unit: str = ""
     decimals: int = 1
-    detail: str = ""
+    answer: bool | None = None
+    sure: bool = True  # False: the answer is drawn as an outline with a "?"
+    number: bool = True  # False: the row shows only its answer
 
-    def text(self, progress: float = 1.0) -> str:
+    def text(self) -> str:
+        if not self.number:
+            return ""
         if self.value is None:
             return "Not available"
-        value = f"{self.value * progress:.{self.decimals}f}{self.unit}"
-        return f"{self.detail} · {value}" if self.detail else value
+        counted = self.decimals == 0 and self.value == 1
+        unit = self.unit.removesuffix("s") if counted else self.unit  # 1 hop, 2 hops
+        return f"{self.value:.{self.decimals}f}{unit}"
+
+
+def _result_time(r: dict) -> str:
+    """The one time of an attempt for the sidebar and the list: on one leg, else the movement."""
+    clues = r.get("clues") or {}
+    one_leg = int(r["task"]) == 1
+    value = clues.get("duration_s", r.get("duration_s"))
+    if one_leg:  # the same time as on the card
+        value = r.get(FOOT_UP) if r.get(FOOT_UP) is not None else clues.get("one_foot_s")
+    return _Stat("", value, " s").text()
 
 
 def _result_stats(r: dict) -> list[_Stat]:
+    """The rows of the result card: every question of the observation sheet for the task, in the
+    order of the sheet, answered YES / NO by app.observe from the clues. An answer that matched
+    the sheet's labels in fewer than 70% of the clips is an outline with a "?"; a question the app
+    has no measure for says "Not measured". The jump keeps its two numbers below the questions.
+    """
     clues = r.get("clues") or {}
     task = int(r["task"])
-    duration = (
-        clues.get("one_foot_s") if task == 1 else clues.get("duration_s", r.get("duration_s"))
-    )
-    stats = [_Stat("ONE-LEG TIME" if task == 1 else "SEGMENT DURATION", duration, " s")]
-    if task == 1:
-        wobble = clues.get("wobble_s")
-        detail = "" if wobble is None else ("Observed" if wobble > 0 else "Not observed")
-        stats += [
-            _Stat("WOBBLE", wobble, " s", detail=detail),
-            _Stat("TOUCH-DOWNS", clues.get("touchdowns"), decimals=0),
+    rows = [
+        _Stat(o.question, o.value, o.unit, o.decimals, o.answer, o.sure, bool(o.unit))
+        for o in observe(task, {**clues, **{k: r.get(k) for k in EXTRA[task]}})
+    ]
+    if task == 3:
+        rows += [
+            _Stat("Time in the air", clues.get("air_s"), " s", 2),
+            _Stat("Jump size", clues.get("jump_size"), " torso lengths", 2),
         ]
-    elif task == 2:
-        stats += [
-            _Stat("HOPS", clues.get("hops"), decimals=0),
-            _Stat("LONGEST PAUSE", clues.get("longest_pause_s"), " s"),
-        ]
-    else:
-        stats += [
-            _Stat("AIR TIME", clues.get("air_s"), " s", 2),
-            _Stat("JUMP SIZE", clues.get("jump_size"), " torso lengths", 2),
-        ]
-    return stats
+    return rows
 
 
 @dataclass
@@ -2308,7 +2741,9 @@ BOX_W = 560
 
 
 def _box_size(box: _Box) -> tuple[int, int]:
-    return min(BOX_W, VW - 2 * PAD), 410 if box.result is not None else 250
+    if box.result is None:
+        return min(BOX_W, VW - 2 * PAD), 250
+    return min(BOX_W, VW - 2 * PAD), 296 + _stat_rows_h(box.stats) + 42
 
 
 def _result_bars(cv: Canvas, box: _Box, x, y, w, progress, alpha, meter=None) -> None:
@@ -2326,6 +2761,9 @@ def _result_bars(cv: Canvas, box: _Box, x, y, w, progress, alpha, meter=None) ->
             cv.rrect(bx, ry - 4, bw, 8, 4, fill=RAISED, alpha=alpha)
             if value > 0:
                 cv.rrect(bx, ry - 4, bw * value, 8, 4, fill=col, alpha=alpha)
+                cv.rrect(bx + 2, ry - 1, max(bw * value - 4, 0), 1, 0, fill=TEXT, alpha=0.3 * alpha)
+            for tick in (0.25, 0.5, 0.75):  # quarter ticks segment the track
+                cv.rrect(bx + bw * tick, ry - 4, 1, 8, 0, fill=BG, alpha=0.65 * alpha)
             cv.text(x + w - 28, ry, _percentage(value), 15, "semibold", TEXT, "rm", alpha)
         elif value > 0:
             mx, my, mw, mh = meter
@@ -2339,18 +2777,118 @@ def _result_bars(cv: Canvas, box: _Box, x, y, w, progress, alpha, meter=None) ->
         offset += value
 
 
+STAT_ROW_H = 38  # a row of the result card; more than 7 rows share STAT_ROWS_H and get smaller
+STAT_ROWS_H = (243, 270)  # all rows together: in a 720 px window, and from 776 px on
+STAT_NOTE_H = 24
+STAT_SIDE = 10  # the rows reach this far past the text of the card, on both sides
+UNSURE_NOTE = "? = the app is not sure of this answer"
+
+
+def _stat_row_h(stats: list[_Stat]) -> int:
+    least, most = STAT_ROWS_H
+    room = min(most, max(least, VH - 506))  # 506: the rest of the card, popup buttons and the bar
+    return min(STAT_ROW_H, room // max(len(stats), 1))
+
+
+def _unsure(stats: list[_Stat]) -> bool:
+    return any(s.answer is not None and not s.sure for s in stats)
+
+
+def _stat_rows_h(stats: list[_Stat]) -> int:
+    return len(stats) * _stat_row_h(stats) + (STAT_NOTE_H if _unsure(stats) else 0)
+
+
+def _answer_size(row_h: int) -> tuple[int, int]:
+    """Width and height of the YES or NO in a row of this height."""
+    h = min(28, (row_h - 6) // 2 * 2)
+    return 2 * h, h
+
+
+def _stat_text_size(stats: list[_Stat], w: float) -> int:
+    """The biggest text at which every question fits beside its number and its answer, in rows for
+    a text column of width w (the replay card is narrower than the result card)."""
+    row_h = _stat_row_h(stats)
+    answer = _answer_size(row_h)[0] + 24
+    size = min(20, (row_h + 5) // 2)
+    while size > 12 and any(
+        measure(s.label, size, "semibold")
+        + (measure(s.text(), size, "semibold") + 14 if s.number else 0)
+        + (answer if s.answer is not None else 0)
+        > w
+        for s in stats
+    ):
+        size -= 1
+    return size
+
+
+def _answer(cv: Canvas, stat: _Stat, x, mid, row_h: int, alpha: float) -> None:
+    """The answer of a row alone, YES or NO (Daryn, 2026-12-23): filled when the app is sure, else an
+    outline with a "?". Cyan and white, never green or red: a YES is good for one question and not
+    for another."""
+    w, h = _answer_size(row_h)
+    y, size, word = mid - h // 2, (h + 6) // 2, "YES" if stat.answer else "NO"
+    if stat.sure:
+        cv.rrect(x, y + 1, w, h - 2, 5, fill=ACCENT if stat.answer else TEXT, alpha=alpha)
+        cv.text(x + w / 2, mid, word, size, "bold", BG, "cm", alpha)
+    else:
+        cv.rrect(x, y + 1, w, h - 2, 5, border=DIM, border_alpha=alpha)
+        cv.text(x + w / 2, mid, word + " ?", size, "bold", DIM, "cm", alpha)
+
+
+def _stat_rows(cv: Canvas, stats: list[_Stat], x, y, w, alpha: float, since: float) -> None:
+    """The rows under the score, since seconds after they start: one row after another from the
+    top down, each sliding down into place, its question first and then its number and answer."""
+    x, y, w = int(round(x)), int(round(y)), int(round(w))
+    row_h, size = _stat_row_h(stats), _stat_text_size(stats, w)
+    left, right = x - STAT_SIDE, x + w + STAT_SIDE
+    answer_x = right - _answer_size(row_h)[0] - 6
+    ground = _rr_mask(right - left + 8, _stat_rows_h(stats) + 4, 8)  # nothing shines through
+    shown = _ease_out(_seg(since, 0.0, 0.2))
+    cv.paint_panel(left - 4, y - 4, ground, SURFACE, 0.97 * alpha * shown, 10)
+    for i, stat in enumerate(stats):
+        start = i * STAT_ROW_GAP_S
+        p = _ease_out(_seg(since, start, start + STAT_ROW_IN_S))
+        if p <= 0:
+            continue
+        top = y + i * row_h - int(round((1 - p) * 10))
+        mid = top + row_h // 2
+        if i:
+            cv.rrect(left + 6, top, (right - left - 12) * p, 1, 0, fill=LINE, alpha=0.8 * alpha)
+        cv.text(x, mid, stat.label, size, "semibold", TEXT, "lm", alpha * p)
+        value = alpha * _ease_out(_seg(since, start + 0.07, start + 0.07 + STAT_ROW_IN_S))
+        if value <= 0:
+            continue
+        if stat.answer is not None:
+            if stat.number:
+                cv.text(answer_x - 14, mid, stat.text(), size, "medium", DIM, "rm", value)
+            _answer(cv, stat, answer_x, mid, row_h, value)
+        elif stat.number and stat.value is not None:
+            cv.text(x + w, mid, stat.text(), size, "semibold", TEXT, "rm", value)
+        else:
+            why = stat.text() or "Not measured"
+            cv.text(x + w, mid, why, size - 3, "medium", FAINT, "rm", value)
+    if _unsure(stats):
+        end = len(stats) * STAT_ROW_GAP_S
+        note = alpha * _ease_out(_seg(since, end, end + 0.2))
+        cv.text(x, y + len(stats) * row_h + 12, UNSURE_NOTE, 14, "medium", DIM, "lm", note)
+
+
 def _box_content(cv: Canvas, box: _Box, x, y, w, alpha: float, elapsed: float) -> None:
     cx = x + w / 2
     _, h = _box_size(box)
     title = f"TASK {box.task}"
-    cv.text(x + 28, y + 38, title, 30, "display", TEXT, "lm", alpha, neon=0.4)
+    cv.text(x + 28, y + 38, title, 30, "display", TEXT, "lm", alpha, neon=0.4, tracking=2.0)
     name = _task_name(box.task, box.leg)
-    available = w - 56 - measure(title, 30, "display") - 24
-    size = min(22, int(22 * available / max(measure(name, 22, "bold"), 1)))
-    cv.text(x + w - 28, y + 38, name, size, "bold", ACCENT, "rm", alpha)
+    available = w - 56 - measure(title, 30, "display", 2.0) - 24
+    size = min(22, int(22 * available / max(measure(name, 22, "bold", 1.0), 1)))
+    cv.text(x + w - 28, y + 38, name, size, "bold", ACCENT, "rm", alpha, tracking=1.0)
+    cv.rrect(x + 28, y + 57, w - 56, 1, 0, fill=LINE, alpha=0.9 * alpha)  # header rule
+    cv.rrect(x + 28, y + 56, 46, 3, 0, fill=ACCENT, alpha=alpha)  # with an accent tick
     hero_size = 96 if box.result is not None else 120
+    hero_track = hero_size / 24
     size = min(
-        hero_size, int(hero_size * (w - 56) / max(measure(box.word, hero_size, "display"), 1))
+        hero_size,
+        int(hero_size * (w - 56) / max(measure(box.word, hero_size, "display", hero_track), 1)),
     )
     cv.text(
         cx,
@@ -2363,6 +2901,7 @@ def _box_content(cv: Canvas, box: _Box, x, y, w, alpha: float, elapsed: float) -
         alpha,
         neon=0.85,
         glow=0.4,
+        tracking=hero_track * size / hero_size,
     )
     if box.result is not None:
         _result_confidence(
@@ -2376,17 +2915,8 @@ def _box_content(cv: Canvas, box: _Box, x, y, w, alpha: float, elapsed: float) -
             caption="Confidence rate  ",
         )
         _result_bars(cv, box, x, y, w, 1.0, alpha)
-        stats_alpha = alpha * _seg(elapsed, STATS_START_S, STATS_START_S + STATS_FADE_S)
-        if stats_alpha > 0:
-            panel_w = w - 56
-            cv.rrect(x + 28, y + 287, panel_w, 82, 8, fill=RAISED, alpha=0.18 * stats_alpha)
-            cell = panel_w / len(box.stats)
-            for i, stat in enumerate(box.stats):
-                sx = x + 28 + cell * (i + 0.5)
-                value = stat.text()
-                size = min(23, int(23 * (cell - 16) / max(measure(value, 23, "semibold"), 1)))
-                cv.text(sx, y + 310, stat.label, 13, "bold", ACCENT, "cm", stats_alpha)
-                cv.text(sx, y + 343, value, size, "semibold", TEXT, "cm", stats_alpha)
+        if elapsed > STATS_START_S and alpha > 0:
+            _stat_rows(cv, box.stats, x + 28, y + 292, w - 56, alpha, elapsed - STATS_START_S)
     if box.tag:
         text, col = box.tag
         cv.text(cx, y + h - 22, text, 13, "semibold", col, "cm", alpha)
@@ -2474,14 +3004,16 @@ def _history_rows(
     flash: float,
     extra: list[str],
     reserve: bool = False,
-) -> None:
+) -> list[tuple]:
     """Right sidebar: one cyber row per attempt, newest on top; the newest flashes on landing.
+    Returns (x, y, w, h, saved try) of the rows that were saved: a click on one replays it.
 
     reserve: keep the top slot free for the result box that is flying in."""
+    rects = []
     x, y, w = _sidebar_geom(top)
     cv.fade_x(x - 140, top - 20, w + PAD + 140, H - top - 60, BG, 0.0, 0.8, v_feather=64)
     cv.rrect(x, top + 4, 3, 14, 0, fill=ACCENT)
-    cv.text(x + 10, top + 11, title, 13, "bold", ACCENT, "lm", shadow=True)
+    cv.text(x + 10, top + 11, title, 13, "bold", ACCENT, "lm", shadow=True, tracking=1.8)
     for line in extra:
         cv.text(x, y + 4, line, 14, "semibold", DIM, "lt", shadow=True)
         y += 22
@@ -2509,12 +3041,15 @@ def _history_rows(
         cv.rrect(x + 1, y + 10, 3, SIDEBAR_ROW_H - 28, 0, fill=col)
         side = {"L": "LEFT", "R": "RIGHT"}.get(r.get("leg"), "") if task != 3 else ""
         title = f"T{task} {TASK_SHORT[task].upper()}" + (f" {side}" if side else "")
-        cv.text(x + 14, y + 15, title, 17, "bold", TEXT, "lm")
-        cv.text(x + w - 12, y + 15, word.upper(), 17, "bold", col, "rm", neon=0.3)
-        duration = _result_stats(r)[0].text()
+        cv.text(x + 14, y + 15, title, 17, "bold", TEXT, "lm", tracking=0.8)
+        cv.text(x + w - 12, y + 15, word.upper(), 17, "bold", col, "rm", neon=0.3, tracking=0.8)
+        duration = _result_time(r)
         cv.text(x + 14, y + 34, duration, 13, "medium", DIM, "lm")
         _result_confidence(cv, x + w - 12, y + 34, r, anchor="rm", size=13)
+        if r.get("saved_path"):
+            rects.append((x, y, w, SIDEBAR_ROW_H - 8, r))
         y += SIDEBAR_ROW_H
+    return rects
 
 
 def _summary_moment(cv: Canvas, summary: dict, a: float) -> None:
@@ -2558,12 +3093,13 @@ def _summary_moment(cv: Canvas, summary: dict, a: float) -> None:
         cx,
         y + 56,
         "TASK RESULTS",
-        16,
-        "medium",
+        14,
+        "semibold",
         DIM,
         "cm",
         alpha=a,
         shadow=True,
+        tracking=3.0,
     )
     y += 104
     for r in rows:
@@ -2571,9 +3107,7 @@ def _summary_moment(cv: Canvas, summary: dict, a: float) -> None:
         word, _small, col = _score_words(r)
         title = f"Task {task} · {_task_name(task, r.get('leg'))}"
         cv.text(cx - 22, y, title, 21, "bold", TEXT, "rm", alpha=a, glow=0.7)
-        cv.text(
-            cx - 22, y + 24, _result_stats(r)[0].text(), 15, "regular", DIM, "rm", alpha=a, glow=0.7
-        )
+        cv.text(cx - 22, y + 24, _result_time(r), 15, "regular", DIM, "rm", alpha=a, glow=0.7)
         cv.text(cx + 22, y, word, 26, "bold", col, "lm", alpha=a, glow=0.7, neon=0.4)
         _result_confidence(cv, cx + 22, y + 24, r, alpha=a, caption="Confidence rate  ")
         y += 64
@@ -2630,9 +3164,10 @@ def _queued_box(cv: Canvas, a: _Anim, now: float, top: int, consent) -> None:
         return
     a.visible_card = a.active_result.get("presentation_key")
     x, y, w = _sidebar_geom(top)
+    box = _box_from_result(a.active_result, True)
     _result_box(
         cv,
-        _box_from_result(a.active_result, True),
+        box,
         phase[0],
         phase[1],
         (x, y, w, SIDEBAR_ROW_H - 8),
@@ -2640,6 +3175,52 @@ def _queued_box(cv: Canvas, a: _Anim, now: float, top: int, consent) -> None:
         elapsed=now - a.result_since,
         meter=_eval_meter_geometry(consent),
     )
+    if phase[1] >= 0.5:  # flying into the sidebar: too late to hold
+        a.card_rect = None
+        return
+    bx, by, bw, bh = _box_rect(box)
+    a.card_rect = (bx, by, bw, bh)
+    if a.hold:
+        cv.frame(bx - 7, by - 7, bw + 14, bh + 14, 20, AMBER, fill=None, line_alpha=0.9, glow=0.35)
+        cv.text(bx + bw - 20, by + 21, "HELD", 14, "bold", AMBER, "rm", neon=0.4, tracking=2.5)
+        hint = "CLICK THE CARD TO CONTINUE"
+    else:
+        hint = "CLICK THE CARD TO HOLD IT"
+    if phase[0] >= 1.0:
+        cv.text(
+            bx + bw / 2, by + bh + 18, hint, 12, "semibold", FAINT, "cm", shadow=True, tracking=1.6
+        )
+
+
+def _box_rect(box: _Box) -> tuple[float, float, float, float]:
+    """Where the big centred result box sits when fully open."""
+    w, h = _box_size(box)
+    return VX + (VW - w) / 2, VY + (VH - h) / 2 - 20, w, h
+
+
+def _popup_box(cv: Canvas, a: _Anim, now: float) -> None:
+    """A landed result reopened from the sidebar: the full card again, held until a click."""
+    r = a.popup
+    box = _box_from_result(r, True)
+    x, y, w, h = _box_rect(box)
+    cv.dim(VX, VY, VW, VH, 0.5)
+    p_in = _clip01((now - a.popup_since) / BOX_IN_S)
+    _result_box(cv, box, p_in, 0.0, None, now, elapsed=STATS_START_S + (now - a.popup_since))
+    a.popup_rect = (x, y, w, h)
+    a.popup_buttons = []
+    if p_in < 1.0:
+        return
+    bw, bh = 128, 36
+    bx, by = x, y + h + 14
+    for label, key in (
+        ("REPLAY", ("POPUP_REPLAY", r.get("saved_path"))),
+        ("CLOSE", ("POPUP_CLOSE",)),
+    ):
+        cv.frame(bx, by, bw, bh, 9, ACCENT, fill=RAISED, fill_alpha=0.92, line_alpha=0.8, glow=0.3)
+        cv.text(bx + bw / 2, by + bh / 2, label, 15, "bold", TEXT, "cm", tracking=2.2)
+        a.popup_buttons.append((bx, by, bw, bh, key))
+        bx += bw + 12
+    cv.text(x + w, by + bh / 2, "CLICK OUTSIDE TO CLOSE", 12, "semibold", FAINT, "rm", tracking=1.6)
 
 
 def _box_phase_stream(runner, card: dict) -> tuple[float, float]:
@@ -2687,7 +3268,7 @@ def _gesture_hud(cv: Canvas, runner, a: _Anim, now: float, top: int) -> None:
         else "DETECTED · NOT RECORDED"
     )
     if a.history or a.active_result is not None:
-        _history_rows(
+        a.row_rects = _history_rows(
             cv,
             a.history,
             title,
@@ -2725,7 +3306,7 @@ def _classic_hud(cv: Canvas, runner, a: _Anim, now: float, top: int) -> None:
     flying = a.active_result is not None
     if a.history or flying or extra:
         title = "LAST SAVED TRY" if result is not None else "READY TO RECORD"
-        _history_rows(
+        a.row_rects = _history_rows(
             cv, a.history, title, top, _flash_amount(now - a.landed_since), extra, reserve=flying
         )
         if a.landed:
@@ -2758,6 +3339,21 @@ def _testing_box(cv: Canvas, runner, a: _Anim, now: float) -> None:
     _result_box(cv, box, phase[0], phase[1], target, now)
 
 
+def _video_ready_overlay(cv: Canvas, runner) -> None:
+    """A loaded clip holds on its first frame: say so in the middle of the stage."""
+    cx, cy = VX + VW / 2, VY + VH * 0.42
+    w, h = 480, 132
+    cv.frame(cx - w / 2, cy - h / 2, w, h, 16, ACCENT, fill=SURFACE, fill_alpha=0.84, glow=0.5)
+    _brackets(cv, cx - w / 2 - 6, cy - h / 2 - 6, w + 12, h + 12, 20, ACCENT, corners=("tr", "bl"))
+    cv.text(cx, cy - 28, "VIDEO READY", 30, "display", TEXT, "cm", neon=0.5, tracking=2.5)
+    name = str(getattr(runner, "video_name", "") or "")
+    length = getattr(runner, "video_length_s", None)
+    sub = name + (f" · {length:.0f} s" if length else "")
+    if sub:
+        cv.text(cx, cy + 8, sub, 15, "medium", DIM, "cm")
+    cv.text(cx, cy + 38, "SPACE · PLAY FROM THE START", 15, "bold", ACCENT, "cm", tracking=1.8)
+
+
 def _saved_preview_rect() -> tuple[int, int, int, int]:
     w, h = min(280, VW // 4), 180
     return VX + PAD, BAR_Y - h - 24, w, h
@@ -2773,8 +3369,8 @@ def _saved_as_preview(cv: Canvas, runner) -> None:
     from viz.replay import draw_figure, fit_transform, side_colour
 
     x, y, w, h = _saved_preview_rect()
-    cv.text(x, y - 12, "SAVED AS", 15, "bold", ACCENT, "lb", shadow=True)
-    cv.text(x + w, y - 12, "LIVE PREVIEW", 11, "semibold", DIM, "rb", shadow=True)
+    cv.text(x, y - 12, "SAVED AS", 15, "bold", ACCENT, "lb", shadow=True, tracking=2.0)
+    cv.text(x + w, y - 12, "LIVE PREVIEW", 11, "semibold", DIM, "rb", shadow=True, tracking=1.5)
     cv.frame(x, y, w, h, 12, ACCENT, fill=BG, fill_alpha=0.98, line_alpha=0.8)
     ih, iw = h - 42, w - 16
     img = np.full((ih, iw, 3), BG, dtype=np.uint8)
@@ -2795,9 +3391,11 @@ def _saved_as_preview(cv: Canvas, runner) -> None:
                     cv2.circle(img, tuple(xy[idx]), 2, side_colour(int(idx)), -1, cv2.LINE_AA)
     cv.img[y + 8 : y + 8 + ih, x + 8 : x + 8 + iw] = img
     if not visible:
-        cv.text(x + w / 2, y + 8 + ih / 2, "WAITING FOR POSE", 14, "semibold", DIM, "cm")
+        cv.text(
+            x + w / 2, y + 8 + ih / 2, "WAITING FOR POSE", 14, "semibold", DIM, "cm", tracking=1.5
+        )
     caption = "POINTS ONLY · JSON" if consent == 1 else "STICK FIGURE · MP4"
-    cv.text(x + w / 2, y + h - 16, caption, 15, "bold", TEXT, "cm")
+    cv.text(x + w / 2, y + h - 16, caption, 15, "bold", TEXT, "cm", tracking=1.0)
 
 
 def _effective_view(view: str, consent: int | None) -> str:
@@ -2821,11 +3419,35 @@ def _render_at(runner, view: str, show_score: bool, now: float) -> Canvas:
     view = _effective_view(view, c.consent)
     a = _anim(runner)
     a.landed.clear()
+    a.row_rects = []
     a.visible_card = a.visible_landing = None
+    a.card_rect = None
+    if a.active_result is None:
+        a.hold = False
+    elif a.hold and a.t_last is not None and now > a.t_last:
+        a.result_since += now - a.t_last  # a held card does not age toward the sidebar
+    if a.popup is not None and (
+        not show_score
+        or c.state not in ("idle", "ready")
+        or getattr(runner, "replay", None) is not None
+    ):
+        a.popup = None
     if a.prev_state == "countdown" and c.state == "recording":
         a.go_since = now
     cv = Canvas(bg=None)  # _video paints every pixel
     _video(cv, runner, view, now, a)
+    if show_score and getattr(runner, "replay", None) is not None:
+        from app import replay
+
+        replay.draw(cv, runner.replay, now)
+        btns = buttons(runner)
+        _draw_primary_divider(cv, btns)
+        pointer = getattr(runner, "pointer", None)
+        over = hit(btns, *pointer) if pointer else None
+        for btn in btns:
+            _draw_button(cv, btn, hovered=btn.key is not None and btn.key == over)
+        a.t_last = now
+        return cv
     if view != "neutral":
         _person_marks(cv, runner)
     if _ui_hidden(c):
@@ -2845,7 +3467,7 @@ def _render_at(runner, view: str, show_score: bool, now: float) -> Canvas:
     cv.fade(VX, VY + VH - 84, VW, 84, BG, 0.0, 0.9)
     paused = c.state == "idle" and bool(getattr(c, "paused", False))
     if c.state in ("readiness", "ready", "countdown", "recording", "confirm"):
-        _window_frame(cv, STATE_COLOURS[c.state])
+        _window_frame(cv, _state_colour(runner))
     elif paused:
         _window_frame(cv, AMBER, 0.75)
     if c.state == "setup":
@@ -2878,17 +3500,22 @@ def _render_at(runner, view: str, show_score: bool, now: float) -> Canvas:
             a.saved_task = c.choice_task
     if c.state == "countdown":
         _countdown_overlay(cv, runner, now)
-    if cv.review_visible:
-        cv.text(VX + PAD, VY + 60, "! = Check by teacher", 16, "bold", RED, "lt", shadow=True)
     _go_overlay(cv, a, now)
+    if getattr(runner, "video_waiting", False) and c.state != "setup":
+        _video_ready_overlay(cv, runner)
     _saved_as_preview(cv, runner)
+    if a.popup is not None:
+        if a.active_result is not None or a.pending:
+            a.popup = None  # a new result takes the stage back
+        else:
+            _popup_box(cv, a, now)
     if c.state not in ("setup", "confirm", "countdown") and not (
         c.state == "recording" and c.message == "Recording. Space stops."
     ):
         _toast(cv, c.message)
     btns = buttons(runner)
     if c.stop_requested:
-        _stop_confirmation(cv)
+        _stop_confirmation(cv, bool(getattr(runner, "whole_video", False)))
     else:
         _draw_primary_divider(cv, btns)
     pointer = getattr(runner, "pointer", None)
@@ -2924,18 +3551,23 @@ def draw_splash(elapsed: float) -> Canvas:
     cv.img[:] = _backdrop()
     alpha = min(_seg(elapsed, 0.0, 0.3), 1 - _seg(elapsed, SPLASH_S - 0.25, SPLASH_S))
     cx, cy = W / 2, H / 2
-    cv.text(cx, cy - 95, "GROUP 11", 30, "display", ACCENT, "cm", alpha, neon=0.5)
+    cv.text(cx, cy - 95, "GROUP 11", 30, "display", ACCENT, "cm", alpha, neon=0.5, tracking=3.0)
     title = "GROSS MOTOR PERFORMANCE ANALYZER"
-    size = min(40, int(40 * (W - 2 * PAD - 48) / max(measure(title, 40, "display"), 1)))
-    cv.text(cx, cy - 10, title, size, "display", TEXT, "cm", alpha, neon=0.4)
+    size = min(40, int(40 * (W - 2 * PAD - 48) / max(measure(title, 40, "display", 2.0), 1)))
+    cv.text(cx, cy - 10, title, size, "display", TEXT, "cm", alpha, neon=0.4, tracking=2.0)
     line_w = min(W - 4 * PAD, 900) * _ease_out(elapsed / 0.7)
     cv.rrect(cx - line_w / 2, cy + 44, line_w, 2, 0, fill=ACCENT, alpha=alpha)
-    cv.text(cx, cy + 94, "EECS X KEE", 22, "display", DIM, "cm", alpha)
+    cv.text(cx, cy + 94, "EECS X KEE", 22, "display", DIM, "cm", alpha, tracking=4.0)
     cv.text(cx, H - 52, "Click or press Enter to continue", 15, "medium", DIM, "cm", alpha)
     return cv
 
 
 def _capture_window_frame(runner, picture, now: float) -> None:
+    if getattr(runner, "replay", None) is not None:
+        return  # a replay is not part of any try's video
+    a = _ANIM.get(runner)
+    if a is not None and (a.popup is not None or a.hold):
+        return  # a reopened or held card is the operator reading, not part of any try's video
     if runner.capture_result_ui:
         a = _anim(runner)
         runner.capture_ui(
@@ -2943,6 +3575,16 @@ def _capture_window_frame(runner, picture, now: float) -> None:
         )
     else:
         runner.capture_ui(picture, now)
+
+
+def _camera_unseen(runner, splashing: bool) -> bool:
+    """True while neither the camera picture nor the points are used, so pose may rest: the
+    splash, a replay, and the setup form until its last field is filled in (pose is then back at
+    full speed before the readiness check)."""
+    if splashing or getattr(runner, "replay", None) is not None:
+        return True
+    c = runner.ctrl
+    return c.state == "setup" and c.consent is None and not all(c.form)
 
 
 def run_window(
@@ -2957,8 +3599,8 @@ def run_window(
 ):
     """Open the fullscreen window and run until Q (or the window is closed). Returns runner.saved.
 
-    The pictures are drawn at the main screen's size (screen_size, canvas_size), so the fullscreen
-    window fits the Mac (or Windows) screen exactly.
+    The pictures are drawn in the shape of the fullscreen window (_WindowFit, canvas_size): a
+    1920x1080 monitor gets 1920x1080, a laptop with a notch the area below the notch.
 
     draw(runner) -> picture. Pose detection runs in a PoseWorker thread; this loop feeds every
     new frame to the Runner (in order), draws once, then handles keys and clicks. Pressing F
@@ -2977,8 +3619,9 @@ def run_window(
     from app.ui import PoseWorker, key_name
 
     old_size = (W, H)
-    if fullscreen and (size := screen_size()) is not None:
-        set_size(*canvas_size(size))  # draw at the screen's own shape: no bars, no stretching
+    if fullscreen:
+        set_size(*canvas_size(screen_size() or (1920, 1080)))  # _WindowFit corrects it below
+    fit = _WindowFit()
     cv2.namedWindow(title, cv2.WINDOW_NORMAL)
     set_prop = getattr(cv2, "setWindowProperty", None)
     prop_fs = getattr(cv2, "WND_PROP_FULLSCREEN", None)
@@ -2989,12 +3632,17 @@ def run_window(
         set_prop(title, prop_fs, win_fs if is_fs else win_norm)
 
     clicks: list[str] = []
+    last_draw, redraw, last_pointer = -1e9, True, None
+    fs_reapply = is_fs  # a Mac may ignore fullscreen set before the first picture
     splash = _Splash(_clock())
     set_mouse = getattr(cv2, "setMouseCallback", None)
     if set_mouse is not None:
         set_mouse(title, _mouse_handler(runner, clicks, cv2, splash))
     worker = None if hold_in_setup else PoseWorker(stream, paced=paced)
     ended_seen = False
+    if hold_in_setup:
+        runner.video_length_s = _clip_length(stream)
+        _hold_video_at_start(runner, stream)
     runner.can_load_video = open_video is not None and hasattr(runner, "use_video")
     try:
         while not runner.quit:
@@ -3013,10 +3661,23 @@ def run_window(
                     stream.close()
                     stream, worker, ended_seen = new, None, False
                     hold_in_setup, paced = True, True
-            if worker is None and not splash.active(_clock()) and runner.ctrl.state != "setup":
+            if (
+                worker is None
+                and not splash.active(_clock())
+                and runner.ctrl.state != "setup"
+                and not getattr(runner, "video_waiting", False)
+            ):
                 worker = PoseWorker(stream, paced=paced)
+            splashing = splash.active(_clock())
+            unseen = not paced and _camera_unseen(runner, splashing)
+            if worker is not None:
+                worker.resting = unseen
+            fed = False
             for item in worker.take(wait_s=0.005) if worker is not None else ():
+                if unseen:
+                    continue  # read only to notice a lost camera
                 runner.feed(item)
+                fed = True
             if worker is None:
                 pass
             elif worker.error is not None:
@@ -3026,15 +3687,41 @@ def run_window(
                 )
             elif worker.ended and worker.items.empty() and not ended_seen:
                 ended_seen = True
-                runner.ctrl.message = "The video ended. Press Q to quit."
+                if not getattr(runner, "video_done", None):  # else it already says what happened
+                    runner.ctrl.message = "The video ended. Press Q to quit."
                 if hasattr(runner, "stream_ended"):
                     runner.stream_ended()
             now = _clock()
-            picture = draw_splash(now - splash.since).img if splash.active(now) else draw(runner)
-            cv2.imshow(title, picture)
-            if not splash.active(now):
-                _capture_window_frame(runner, picture, _clock())
+            if fullscreen and fit.update(runner.ctrl.state, now, is_fs):
+                redraw = True
+            # Redraw at ~30 fps unless a new frame or input arrived: animations stay smooth
+            # and the pose thread gets the CPU the extra redraws were burning (lower latency).
+            # On the empty setup form only the caret blinks: 10 fps, and at once for the mouse.
+            still = unseen and not splashing and runner.ctrl.state == "setup"
+            pointer = getattr(runner, "pointer", None)
+            if still and pointer != last_pointer:
+                redraw = True
+            last_pointer = pointer
+            if fed or redraw or now - last_draw >= (0.1 if still else 1 / 30):
+                picture = (
+                    draw_splash(now - splash.since).img if splash.active(now) else draw(runner)
+                )
+                cv2.imshow(title, picture)
+                if (
+                    fs_reapply
+                    and set_prop is not None
+                    and prop_fs is not None
+                    and win_fs is not None
+                ):
+                    cv2.waitKeyEx(1)
+                    set_prop(title, prop_fs, win_fs)
+                    fs_reapply = False
+                if not splash.active(now):
+                    _capture_window_frame(runner, picture, _clock())
+                last_draw, redraw = now, False
             k = key_name(cv2.waitKeyEx(1))
+            if k is not None or clicks:
+                redraw = True
             if splash.consume(k, _clock()):
                 pass
             elif (
@@ -3082,7 +3769,41 @@ def _load_video(runner, open_video):
         runner.ctrl.message = f"Cannot open {path.name}: {exc}"
         return None
     runner.use_video(path, size)
+    runner.video_length_s = _clip_length(stream)
+    _hold_video_at_start(runner, stream)
     return stream
+
+
+def _hold_video_at_start(runner, stream) -> None:
+    """Hold a loaded clip on its first frame until Space plays it.
+
+    Without the hold the clip played while the file dialog closed and the window flew back to
+    fullscreen, so the operator saw it from second 2 or 3 and the start seemed lost."""
+    cap = getattr(stream, "cap", None)
+    if cap is None or not hasattr(runner, "video_waiting"):
+        return  # a camera or fake stream plays as always
+    import cv2
+
+    ok, frame = cap.read()
+    if ok and frame is not None:
+        runner.last_frame = frame  # the first frame fills the stage while it waits
+        runner.last_points = None
+        cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+    runner.video_waiting = True
+
+
+def _clip_length(stream) -> float | None:
+    """Seconds of a video file's stream (frame count / fps), or None when it does not say."""
+    cap = getattr(stream, "cap", None)
+    if cap is None:
+        return None
+    import cv2
+
+    try:
+        frames, fps = cap.get(cv2.CAP_PROP_FRAME_COUNT), cap.get(cv2.CAP_PROP_FPS)
+    except (cv2.error, AttributeError, TypeError):
+        return None
+    return float(frames / fps) if frames > 0 and fps > 0 else None
 
 
 def _mouse_handler(runner, clicks: list, cv2, splash: _Splash | None = None):
@@ -3093,10 +3814,13 @@ def _mouse_handler(runner, clicks: list, cv2, splash: _Splash | None = None):
     pressed: dict = {"key": None, "at": None}
 
     def target(x, y):
+        if getattr(runner, "replay", None) is not None:
+            return hit(buttons(runner), x, y)
         close = _window_close_button(runner.ctrl)
         if close is not None and close.contains(x, y):
             return close.key
-        return hit(buttons(runner), x, y) or _setup_field_hit(runner.ctrl, x, y)
+        key = hit(buttons(runner), x, y) or _setup_field_hit(runner.ctrl, x, y)
+        return key or _card_hit(runner, x, y) or _row_hit(runner, x, y)
 
     def on_mouse(event, x, y, _flags, _param):
         runner.pointer = (x, y)
@@ -3108,8 +3832,15 @@ def _mouse_handler(runner, clicks: list, cv2, splash: _Splash | None = None):
                     clicks.append("SPLASH_SKIP")
                 pressed["key"] = None
             return
+        replay = getattr(runner, "replay", None)
+        if replay is not None and event == down:
+            from app.replay import timeline_part
+
+            part = timeline_part(x, y)
+            if part is not None:
+                clicks.append(("SEEK", part))
         if event == right_up:
-            if runner.ctrl.state not in ("setup", "confirm"):
+            if replay is None and runner.ctrl.state not in ("setup", "confirm"):
                 clicks.append(("UNPICK",))
             return
         if event == down:
@@ -3118,6 +3849,8 @@ def _mouse_handler(runner, clicks: list, cv2, splash: _Splash | None = None):
             k = target(x, y)
             if k is not None and k == pressed["key"]:
                 clicks.append(k)
+            elif replay is not None:
+                pass
             elif k is None and pressed["key"] is None and pressed["at"] is not None:
                 # a click on the video, not on a button: focus on the person there
                 f = _to_frame(runner, x, y)
@@ -3131,9 +3864,28 @@ def _mouse_handler(runner, clicks: list, cv2, splash: _Splash | None = None):
 def _dispatch_click(runner, key) -> None:
     """A queued click: a button key, or ("PICK", x, y) / ("UNPICK",) for the person focus."""
     if isinstance(key, tuple):
+        a = _anim(runner)
         if key[0] == "PICK" and hasattr(runner, "select_person"):
             runner.select_person(key[1], key[2])
         elif key[0] == "UNPICK" and hasattr(runner, "unselect_person"):
             runner.unselect_person()
+        elif key[0] == "REPLAY":
+            runner.open_replay(key[1])
+        elif key[0] == "SEEK" and getattr(runner, "replay", None) is not None:
+            runner.replay.seek(key[1])
+        elif key[0] == "CARD_HOLD":
+            a.hold = not a.hold
+            a.hold_since = _clock()
+        elif key[0] == "POPUP":
+            a.popup, a.popup_since = key[1], _clock()
+            a.popup_rect, a.popup_buttons = None, []
+        elif key[0] == "POPUP_CLOSE":
+            a.popup = None
+        elif key[0] == "POPUP_REPLAY":
+            a.popup = None
+            if key[1] is not None and hasattr(runner, "open_replay"):
+                from pathlib import Path
+
+                runner.open_replay(Path(key[1]))
         return
     runner.press(key)

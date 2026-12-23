@@ -20,7 +20,7 @@ not a task (walking back) are not shown. Crossed arms (an X), held, stop the rec
 attempt is saved as its own try (same JSON and log.csv as before) and a summary lists them. Without
 the palm nothing is recorded, but the attempts are still detected and shown ("not recorded").
 Space starts at once and asks before stopping (Y confirms, N/Esc keeps recording).
-Backspace cancels, P pauses the gesture start.
+Backspace cancels, P pauses the gesture start. W replays the saved attempts (app.replay).
 
 Flow, manual mode: setup (child, age, consent) -> readiness Enter -> press 1/2/3 (task) and L/R
 (leg) -> Space starts -> points + live score -> Space, Y stops -> Enter saves -> summary on screen.
@@ -45,8 +45,26 @@ from pathlib import Path
 
 import numpy as np
 
+from app.observe import (
+    ARM_SWING,
+    ARM_TRAVEL,
+    ARMS_FORWARD,
+    BALANCED,
+    FAR,
+    FOOT_DOWNS,
+    FOOT_UP,
+    KNEE_BEND,
+    LANDED,
+    LEAN_OFF,
+    LEG_SWUNG,
+    MORE_JUMPS,
+    STOPPED,
+    TOOK_OFF,
+    TOUCHED,
+)
 from app.session import DEFAULT_OUT_DIR
-from app.ui import Runner, _TryUI
+from app.ui import Runner, _TryUI, video_times
+from live.pose import clip_starts_here
 
 LIVE_EVERY_S = 0.5  # re-score the try so far this often
 LIVE_MIN_S = 1.0  # need at least this much of the try before a live score
@@ -61,7 +79,8 @@ SUMMARY_S = 6.0  # how long the list of saved tries stays after a recording
 PREVIEW_KEEP = 3  # attempts listed while not recording
 # An attempt counts as the task only if its main clue reached this (auto-detect only; bypassed when
 # the operator pins a task with 1/2/3). Cross-checked on Group B (runs/clue_table.csv): 0.4 s for
-# task 1 lifts Bad coverage 55.5% -> 79.1%; 1 hop for task 2 lifts Bad coverage 22.8% -> 51.9%.
+# task 1 lifts Bad coverage 50.5% -> 81.9% (measured again 2026-12-23 with the hidden foot, that table is
+# older); 1 hop for task 2 lifts Bad coverage 22.8% -> 51.9%.
 DONE_CLUE = {1: ("one_foot_s", 0.4), 2: ("hops", 1.0), 3: ("air_s", 0.0)}
 _LIFTED = {"steady", "wobble", "hop", "pause"}  # features.clues one-foot states (tasks 1 and 2)
 
@@ -88,6 +107,77 @@ def _result_probabilities(task, clues, confidence):
         return None
 
 
+def _measured(task: int, points, t, side: int | None = None) -> dict:
+    """The clues app.observe needs besides features.clues, for the questions on the result card:
+    the time on one foot, the touches, the arms and the lean of a stand (app.one_leg), the arms and the free leg
+    of the hops (app.hop), the touches and stops between them (app.stops), the knees and the arms of a jump (app.knees,
+    app.swing), its take-off, flight and landing and further jumps (app.landing)."""
+    p, s = np.asarray(points, np.float32), np.asarray(t, np.float64)
+    if task == 1:
+        from app.one_leg import arm_travel, foot_downs, foot_up_s, lean_off
+
+        return {
+            FOOT_UP: foot_up_s(p, s),
+            FOOT_DOWNS: foot_downs(p, s),
+            ARM_TRAVEL: arm_travel(p, s),
+            LEAN_OFF: lean_off(p, s),
+        }
+    if task == 2:
+        from app import hop, stops
+
+        seen = stops.chances(p, s) | hop.chances(p, s)
+        return {
+            TOUCHED: seen["2.2"],
+            STOPPED: seen["2.3"],
+            ARMS_FORWARD: seen["2.4"],
+            LEG_SWUNG: seen["2.5"],
+        }
+    if task == 3:
+        from app import knees, swing
+        from app.landing import chances
+
+        seen = chances(p, s, side)
+        return {
+            KNEE_BEND: knees.chance(p, s),
+            ARM_SWING: swing.chance(p, s),
+            TOOK_OFF: seen["3.3"],
+            LANDED: seen["3.4"],
+            BALANCED: seen["3.6"],
+            FAR: seen["3.7"],
+            MORE_JUMPS: seen["3.8"],
+        }
+    return {}
+
+
+def _saved_result(path, key: int, task: int, leg: str) -> dict | None:
+    """A saved try as the result card and the summary show it; None if it cannot be read."""
+    try:
+        d = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    from app.main import picture_side
+
+    return {
+        "saved_path": str(path),
+        "presentation_key": key,
+        "try": int(d["meta"].get("try") or 0),
+        "task": task,
+        "leg": leg,
+        "score": d.get("score"),
+        "confidence": float(d.get("confidence") or 0.0),
+        "proba": _result_probabilities(task, d.get("clues", {}), d.get("confidence")),
+        "check": bool(d.get("check_by_teacher")),
+        "reasons": d.get("reasons", ""),
+        "clues": d.get("clues", {}),
+        **_measured(task, d["points25"], d["t"], picture_side(d["meta"])),
+        "duration_s": float(d["t"][-1] - d["t"][0]),
+    }
+
+
+# keys that still work once a loaded video is over (the rest would wait for frames forever)
+VIDEO_DONE_KEYS = ("O", "LOAD_VIDEO", "Q", "H", "W")
+
+
 class DemoRunner(Runner):
     """Runner plus a live score during recording and the result of the last saved try.
 
@@ -98,6 +188,12 @@ class DemoRunner(Runner):
     """
 
     show_score = True
+    _video_ending = False  # stream_ended is stopping the recording (not the operator)
+    replay = None  # app.replay.Replay while saved attempts are played again
+    # every frame of a saved try's clip, else None. Such a clip is one attempt that was cut on the
+    # day, and may start in the middle of the movement: then the splitter, which waits for a still
+    # child, misses it (4 of 98 testing-day clips, 2026-12-22) and the whole clip is judged
+    _try_frames: list | None = None
 
     def __init__(self, *args, hand=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -131,6 +227,44 @@ class DemoRunner(Runner):
         self._cut_s: float | None = None  # stream time the X began (cut off the recording)
         self.presentation_id = 0
         self.presentation_results: list[dict] = []
+
+    # ------------------------------------------------------------ replay (app.replay)
+    def replay_paths(self) -> list[Path]:
+        """Saved attempts of this child that can be replayed now, oldest first."""
+        c = self.ctrl
+        if c.state not in ("idle", "ready") or c.stop_requested or self.session is None:
+            return []
+        prefix, folder = f"{c.child}_task", self.session_dir()
+        return [
+            p for p in self.saved if p.name.startswith(prefix) and p.parent == folder and p.exists()
+        ]
+
+    def open_replay(self, path=None) -> None:
+        """Play the saved attempts again, starting with path (default: the newest)."""
+        from app.replay import Replay
+        from app.screen import cards_waiting
+
+        paths = self.replay_paths()
+        if not paths:
+            self.ctrl.message = "No saved attempt to replay yet."
+        elif cards_waiting(self):
+            self.ctrl.message = "The replay opens after the result cards: press W then."
+        else:
+            at = paths.index(Path(path)) if path is not None and Path(path) in paths else -1
+            self.replay = Replay(paths, at)
+
+    def _replay_key(self, k: str, now: float | None) -> None:
+        self.replay.key(k, self.clock() if now is None else now)
+        if self.replay.closed:
+            self.replay = None
+            self.hist.clear()  # no frames were kept meanwhile: movement detection starts over
+            self.pre.clear()
+            self.last_points = None
+            self.seg.reset()
+            self.tracker.reset()
+            if self.gesture_flow:
+                self.splitter.reset()
+                self.gesture.reset()
 
     def _reset_presentation(self) -> None:
         self._flush_ui_tries()
@@ -181,9 +315,16 @@ class DemoRunner(Runner):
             self._apply(c.countdown_done())
         if c.state in ("idle", "ready", "countdown", "recording"):
             raw = self.pre[-1][2] if self.pre else None
+            if self._try_frames is not None and c.state == "recording":
+                p, r26 = (np.zeros((n, 3), np.float32) for n in (25, 26))
+                self._try_frames.append((t, p if pts is None else pts, r26 if raw is None else raw))
             for bout in self.splitter.update(t, pts, raw):
                 self._attempt_done(bout, recorded=c.state == "recording")
         self._live_attempt(t)
+
+    def _picture(self) -> dict:
+        """The size of the camera picture, for the score of a jump (features.distance)."""
+        return {"width": self.frame_size[0], "height": self.frame_size[1]}
 
     def _judge(self, bout) -> dict | None:
         """Task, score and time of one attempt; None if it is not one of the three tasks."""
@@ -194,7 +335,7 @@ class DemoRunner(Runner):
 
         c = self.ctrl
         t = bout.t
-        tr = Try(points=bout.points, t=t - t[0], meta={})
+        tr = Try(points=bout.points, t=t - t[0], meta=self._picture())
         try:
             g_task, g_leg, g_conf = predict_task(tr.points, tr.t)
             task = c.preset_task or g_task
@@ -228,6 +369,7 @@ class DemoRunner(Runner):
             "check": conf < CHECK_BY_TEACHER_BELOW,
             "reasons": reasons,
             "clues": clues,
+            **_measured(task, tr.points, tr.t, max(self.frame_size)),
             "duration_s": bout.duration_s,
             "headline": headline,
             "bout": bout,
@@ -272,7 +414,7 @@ class DemoRunner(Runner):
         c = self.ctrl
         t = np.array([f[0] for f in frames], dtype=np.float64)
         pts = np.stack([f[1] for f in frames]).astype(np.float32)
-        tr = Try(points=pts, t=t - t[0], meta={})
+        tr = Try(points=pts, t=t - t[0], meta=self._picture())
         try:
             detected = None
             if c.preset_task is not None:
@@ -311,10 +453,27 @@ class DemoRunner(Runner):
         self._reset_presentation()
         self.countdown_until = None
 
-    def _finish_recording(self) -> None:
-        """X or Space: every attempt of the recording becomes its own saved try."""
+    def _recorded_try(self, frames, attempt: int, total: int) -> dict:
+        """The part of a recording that _write_try saves: {"tr", "raw26"}."""
         from common.format import Try
 
+        t = np.array([f[0] for f in frames], dtype=np.float64)
+        meta = {
+            "source": self.source,
+            "mode": "gesture",
+            "fps": 30.0,
+            "width": self.frame_size[0],
+            "height": self.frame_size[1],
+            "t0_stream_s": float(t[0]),
+            "attempt": attempt,
+            "attempts_in_recording": total,
+        }
+        points = np.stack([f[1] for f in frames]).astype(np.float32)
+        raw26 = np.stack([f[2] for f in frames]).astype(np.float32)
+        return {"tr": Try(points=points, t=t - t[0], meta=meta), "raw26": raw26}
+
+    def _finish_recording(self) -> None:
+        """X or Space: every attempt of the recording becomes its own saved try."""
         c = self.ctrl
         cut, self._cut_s = self._cut_s, None
         self._stop_microphone(keep=True)
@@ -322,66 +481,76 @@ class DemoRunner(Runner):
         self.buf = None
         for bout in self.splitter.flush(until_t=cut):
             self._attempt_done(bout, recorded=True)
+        if self._video_ending and not self.rec_bouts and len(self._try_frames or ()) >= 2:
+            from live.bouts import Bout
+
+            self._attempt_done(Bout(self._try_frames), recorded=True)
+        self._try_frames = None
         results, self.rec_bouts = self.rec_bouts, []
         c.state = "idle"
         self.live = self.detect = self.intermezzo = None
-        if not results or self.session is None:
-            self._recorded_audio = None
+        rows, video_path = [], None
+        if results and self.session is not None:
+            video_path = self._close_video(keep=True)
+            for k, r in enumerate(results):
+                row = self._save_attempt(r, k + 1, len(results), video_path)
+                if row is not None:
+                    rows.append(row)
+        else:
             self._close_video(keep=False)
-            self._trim_frame_log()
-            c.message = "No task found in this recording (nothing saved)."
-            self.summary = {"rows": [], "since": self.now, "until": self.now + SUMMARY_S}
-            return
-        video_path = self._close_video(keep=True)
-        rows = []
-        for k, r in enumerate(results):
-            bout = r["bout"]
-            t = bout.t
-            meta = {
-                "source": self.source,
-                "mode": "gesture",
-                "fps": 30.0,
-                "width": self.frame_size[0],
-                "height": self.frame_size[1],
-                "t0_stream_s": float(t[0]),
-                "attempt": k + 1,
-                "attempts_in_recording": len(results),
-            }
-            tr = Try(points=bout.points, t=t - t[0], meta=meta)
-            key = r["presentation_key"]
-            p = {"tr": tr, "raw26": bout.raw26, "guess": r["guess"], "ui_key": key}
-            gt, gl, _gc = r["guess"]
-            task, leg = r["task"], r["leg"]
-            corrected = task != gt or (task != 3 and leg != gl)
-            path = self._write_try(p, task, leg, corrected, video_path)
-            if path is None:
-                continue
-            r["saved_path"] = str(path)
-            self.presentation_results[key]["saved_path"] = str(path)
-            try:
-                d = json.loads(Path(path).read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                d = {}
-            rows.append(
-                {
-                    **{k2: v for k2, v in r.items() if k2 != "bout"},
-                    "try": int(d.get("try") or 0),
-                    "score": d.get("score", r["score"]),
-                    "confidence": float(d.get("confidence") or r["confidence"]),
-                    "check": bool(d.get("check_by_teacher", r["check"])),
-                }
-            )
         self._recorded_audio = None
         self.summary = {"rows": rows, "since": self.now, "until": self.now + SUMMARY_S}
-        c.message = "Recording saved." if rows else "No task could be saved from this recording."
-        if video_path is not None:
-            c.message += " Video saved."
-        elif self.video_error:
-            c.message += f" {self.video_error} (points are saved)."
+        if rows:
+            c.message = "Recording saved."
+            if video_path is not None:
+                c.message += " Video saved."
+            elif self.video_error:
+                c.message += f" {self.video_error} (points are saved)."
+        else:
+            c.message = "No task found in this recording (nothing saved)."
         self._trim_frame_log()
         self.seg.reset()
 
+    def _next_clip(self) -> None:
+        """A joined video (scripts.join_child_videos) starts its next clip: the picture jumps and
+        the child stands somewhere else. The attempt in progress ends as at the end of a video,
+        then the child and the ready pose are looked for afresh."""
+        for bout in self.splitter.flush():
+            self._attempt_done(bout, recorded=self.ctrl.state == "recording")
+        self.splitter.reset()
+        self.splitter.prime()
+        self.tracker.reset()
+
+    def _save_attempt(self, r: dict, attempt: int, total: int, video_path) -> dict | None:
+        """Save one attempt of the recording; its row for the summary, or None if not saved."""
+        key = r["presentation_key"]
+        p = self._recorded_try(r["bout"].frames, attempt, total)
+        gt, gl, _gc = r["guess"]
+        task, leg = r["task"], r["leg"]
+        corrected = task != gt or (task != 3 and leg != gl)
+        p.update(guess=r["guess"], ui_key=key)
+        path = self._write_try(p, task, leg, corrected, video_path)
+        if path is None:
+            return None
+        r["saved_path"] = str(path)
+        self.presentation_results[key]["saved_path"] = str(path)
+        try:
+            d = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            d = {}
+        return {
+            **{k2: v for k2, v in r.items() if k2 != "bout"},
+            "try": int(d.get("try") or 0),
+            "score": d.get("score", r["score"]),
+            "confidence": float(d.get("confidence") or r["confidence"]),
+            "check": bool(d.get("check_by_teacher", r["check"])),
+        }
+
     def feed(self, item) -> None:
+        if self.video_done:
+            return  # stopped or cancelled: the rest of the clip is not shown
+        if self.replay is not None:
+            return  # nothing is detected or recorded while a replay is open
         now = item[0]
         if self.whole_video and self.ctrl.state == "readiness":
             self._apply(self.ctrl._readiness_key("ENTER"))
@@ -390,6 +559,8 @@ class DemoRunner(Runner):
                 "Playing the video: every attempt is detected; all are saved when it ends. "
                 "Backspace cancels."
             )
+        if self.whole_video and self.video_cuts and clip_starts_here(self.video_cuts, now):
+            self._next_clip()
         if self.preview and now <= self.preview[-1][0]:
             self.preview.clear()
             self._last_live = -1e9
@@ -431,7 +602,7 @@ class DemoRunner(Runner):
 
         t = np.array([f[0] for f in frames_src], dtype=np.float64)
         pts = np.stack([f[1] for f in frames_src]).astype(np.float32)
-        tr = Try(points=pts, t=t - t[0], meta={})
+        tr = Try(points=pts, t=t - t[0], meta=self._picture())
         detecting = recording and self.auto_flow
         try:
             if c.preset_task is not None:
@@ -468,8 +639,20 @@ class DemoRunner(Runner):
             self.live = {"error": f"no live score yet: {e}"}
 
     def press(self, k: str | None, now: float | None = None) -> None:
+        if self.replay is not None:
+            if k is not None:
+                self._replay_key(k, now)
+            return
+        if k == "W" and self.ctrl.state in ("idle", "ready") and not self.ctrl.stop_requested:
+            self.open_replay()
+            return
+        if self.video_done and k is not None and k not in VIDEO_DONE_KEYS:
+            self.ctrl.message = self._video_done_message()  # no Start, Back or Next child here
+            return
         previous = self.ctrl.preset_task, self.ctrl.preset_leg
         super().press(k, now)
+        if self.whole_video and self.ctrl.stop_requested:
+            self.ctrl.message = "Stop the video? Y stops and saves what was found; N keeps playing."
         if (self.ctrl.preset_task, self.ctrl.preset_leg) != previous:
             self._last_live = -1e9
             if self.ctrl.preset_task is not None:
@@ -513,10 +696,33 @@ class DemoRunner(Runner):
             self.rec_bouts, self.intermezzo = [], None
             self.live = self.detect = None
             self.splitter.restart()
+        if self.whole_video:
+            self._video_over("cancelled")
+
+    def _video_over(self, how: str) -> None:
+        """The loaded video is over (ended, stopped, cancelled): say what was saved and where."""
+        rows = [] if how == "cancelled" else (self.summary or {}).get("rows", [])
+        self.video_done, self.video_saved = how, len(rows)
+        self.ctrl.message = self._video_done_message()
+
+    def _video_done_message(self) -> str:
+        head = {"ended": "The video ended", "stopped": "Video stopped"}.get(
+            self.video_done, "Video cancelled"
+        )
+        n = self.video_saved
+        if n:
+            what = f"{n} attempt{'' if n == 1 else 's'} saved in {self.session_dir().name}"
+        elif self.video_done == "cancelled":
+            what = "nothing saved"
+        else:
+            what = "no attempt found, nothing saved"
+        nxt = "O loads another video, Q quits" if self.can_load_video else "Press Q to quit"
+        return f"{head}: {what}. {nxt}."
 
     def use_video(self, path, frame_size) -> None:
         super().use_video(path, frame_size)
         self.whole_video = self.gesture_flow
+        self._try_frames = [] if self.gesture_flow and video_times(path) else None
         self._reset_presentation()
         self.preview.clear()
         self.live = self.result = self.detect = None
@@ -530,10 +736,15 @@ class DemoRunner(Runner):
     def stream_ended(self) -> None:
         """The recorded video has no more frames: save the attempts of the whole clip."""
         if self.whole_video and self.ctrl.state == "recording":
-            self._apply(self.ctrl._stop())
-            self.ctrl.message = f"The video ended. {self.ctrl.message} Press Q to quit."
+            self._video_ending = True
+            try:
+                self._apply(self.ctrl._stop())
+            finally:
+                self._video_ending = False
 
     def close(self):
+        if self.replay is not None:
+            self.replay.close()
         super().close()
         if self.hand is not None:
             self.hand.close()
@@ -541,6 +752,8 @@ class DemoRunner(Runner):
     def _do_stop(self):
         if self.gesture_flow:
             self._finish_recording()
+            if self.whole_video:
+                self._video_over("ended" if self._video_ending else "stopped")
             return
         super()._do_stop()
         c = self.ctrl
@@ -568,25 +781,10 @@ class DemoRunner(Runner):
         super()._do_save(task, leg, corrected)
         self.live = None
         if len(self.saved) > n_before:
-            try:
-                d = json.loads(Path(self.saved[-1]).read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                return
-            self.result = {
-                "saved_path": str(self.saved[-1]),
-                "presentation_key": key,
-                "try": int(d.get("try") or len(self.saved)),
-                "task": task,
-                "leg": leg,
-                "score": d.get("score"),
-                "confidence": float(d.get("confidence") or 0.0),
-                "proba": _result_probabilities(task, d.get("clues", {}), d.get("confidence")),
-                "check": bool(d.get("check_by_teacher")),
-                "reasons": d.get("reasons", ""),
-                "clues": d.get("clues", {}),
-                "duration_s": float(d["t"][-1] - d["t"][0]),
-            }
-            self.presentation_results.append(self.result)
+            result = _saved_result(self.saved[-1], key, task, leg)
+            if result is not None:
+                self.result = result
+                self.presentation_results.append(result)
 
 
 def draw_demo(runner: DemoRunner, view: str = "camera"):

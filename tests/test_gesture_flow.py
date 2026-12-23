@@ -570,3 +570,68 @@ def test_video_that_starts_at_the_movement_is_still_detected(tmp_path, guess):
     docs = [json.loads(p.read_text(encoding="utf-8")) for p in r.saved]
     assert [d["meta"]["task"] for d in docs] == [3]
     assert docs[0]["meta"]["t0_stream_s"] < 0.5
+
+
+def _joined(first: Script, shift=260.0):
+    """first, then a clip of its own with the child somewhere else: 0.3 s standing, the swing and
+    a jump. Returns the script and the second the picture jumps at."""
+    cut, n = first.t, len(first.frames)
+    first.hold(_stand(), 0.3).add(crouch(_stand()))
+    first.add(make_fake_try(3, "R", seconds=4.0, idle_before=0.0, idle_after=2.0).points, "jump")
+    for frame in first.frames[n:]:
+        frame[frame[:, 2] > 0, 0] += shift
+    return first, cut
+
+
+def _play_joined(tmp_path, sc, cuts):
+    r = DemoRunner(tmp_path, mode="gesture", source="video")
+    for k in ["K", "0", "1", "ENTER", "4", "5", "ENTER", "2", "ENTER"]:
+        r.press(k)
+    r.video_cuts = list(cuts)
+    for item in sc.items():
+        r.feed(item)
+    r.stream_ended()
+    return r
+
+
+def test_a_joined_video_starts_afresh_where_its_next_clip_begins(tmp_path, guess):
+    """scripts.join_child_videos puts a child's clips back to back. Where the next clip begins the
+    picture jumps and nobody stood still in between: the hops that were going on end there, and
+    the jump of the next clip is found like the jump of a clip played alone."""
+    hop, _stand_after = hop_points()
+    sc, cut = _joined(Script().hold(_stand(), 0.3).add(hop))  # the first clip ends while hopping
+
+    r = _play_joined(tmp_path / "cut", sc, [cut])
+    docs = [json.loads(p.read_text(encoding="utf-8")) for p in r.saved]
+    assert [d["meta"]["task"] for d in docs] == [2, 3]
+    hops, jump = (d["meta"]["t0_stream_s"] + np.array(d["t"])[[0, -1]] for d in docs)
+    assert hops[1] < cut <= jump[0] < sc.marks["jump"]  # no attempt runs across the cut
+    assert r.video_cuts == []
+
+    plain = _play_joined(tmp_path / "plain", sc, [])
+    tasks = [json.loads(p.read_text(encoding="utf-8"))["meta"]["task"] for p in plain.saved]
+    assert tasks != [2, 3]  # played as one clip, the two run into each other
+
+
+def test_a_movement_that_is_not_recognised_is_skipped_without_a_question(tmp_path, monkeypatch):
+    """No page that asks the teacher (Daryn, 2026-12-21): the recording ends as usual."""
+    monkeypatch.setattr(DemoRunner, "_judge", lambda self, bout: None)
+    r = DemoRunner(tmp_path, mode="gesture")
+    to_idle(r)
+    r.press("SPACE", 200.0)
+    sc = Script().hold(_stand(), 1.5)
+    sc.add(make_fake_try(1, "R", seconds=4.0, idle_before=1.0, idle_after=2.0).points)
+    for item in sc.items():
+        r.feed(item)
+    r.press("SPACE", 300.0)
+    r.press("Y", 310.0)
+    assert r.ctrl.state == "idle" and not r.saved and r.summary["rows"] == []
+    assert r.ctrl.message == "No task found in this recording (nothing saved)."
+    assert "teacher" not in texts(r).lower() and "Which task" not in texts(r)
+
+
+def test_a_clip_of_a_joined_video_with_nothing_found_does_not_stop_the_rest(tmp_path, guess):
+    sc, cut = _joined(Script().hold(_stand(), 2.0))
+    r = _play_joined(tmp_path, sc, [cut])
+    assert r.ctrl.state == "idle" and r.video_done == "ended"
+    assert [json.loads(p.read_text(encoding="utf-8"))["meta"]["task"] for p in r.saved] == [3]
