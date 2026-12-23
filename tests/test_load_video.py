@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
+import numpy as np
 
 from app import screen, ui
 from app.demo import DemoRunner
@@ -81,15 +82,16 @@ def test_use_video_takes_the_child_from_the_saved_try_next_to_the_clip(tmp_path)
     assert "Z9_task3_try1_R" in r.ctrl.message
 
 
-def test_window_swaps_to_the_picked_video_and_plays_it_at_once(tmp_path, monkeypatch):
-    """Load video with a child already entered: no form, the clip is read at once, and its end
-    saves the recording (stream_ended)."""
+def test_window_swaps_to_the_picked_video_and_holds_it_until_space(tmp_path, monkeypatch):
+    """Load video with a child already entered: no form, the clip holds on its first frame
+    (video_waiting) until Space plays it, and its end saves the recording (stream_ended)."""
     now, made, closed, states, ended = [0.0], [], [], [], []
+    rewinds = []
     r = DemoRunner(tmp_path, mode="gesture", source="webcam")
     real_end = r.stream_ended
     r.stream_ended = lambda: (ended.append(r.ctrl.state), real_end())
     keys = iter([13, *map(ord, "K01"), 13, ord("4"), ord("5"), 13, ord("2"), 13, ord("o"), -1])
-    keys = iter([*keys, -1, ord("q")])
+    keys = iter([*keys, -1, 32, -1, ord("q")])  # 32 = Space plays the held clip
 
     def wait_key(_ms):
         now[0] += 0.1
@@ -113,7 +115,14 @@ def test_window_swaps_to_the_picked_video_and_plays_it_at_once(tmp_path, monkeyp
         )
 
     def stream(name):
-        return SimpleNamespace(name=name, close=lambda: closed.append(name))
+        cap = None
+        if name != "camera":  # a video file: first frame readable, then rewound for the hold
+            cap = SimpleNamespace(
+                read=lambda: (True, "frame0"),
+                set=lambda *a: rewinds.append(a),
+                get=lambda _prop: 0.0,
+            )
+        return SimpleNamespace(name=name, close=lambda: closed.append(name), cap=cap)
 
     monkeypatch.setattr(screen, "_clock", lambda: now[0])
     monkeypatch.setattr(screen, "draw_splash", lambda _t: SimpleNamespace(img="splash"))
@@ -129,7 +138,7 @@ def test_window_swaps_to_the_picked_video_and_plays_it_at_once(tmp_path, monkeyp
     monkeypatch.setattr(vp, "pick_video", lambda: Path("/videos/K02.mp4"))
 
     def draw(runner):
-        states.append((runner.ctrl.state, runner.source))
+        states.append((runner.ctrl.state, runner.source, runner.video_waiting))
         return "picture"
 
     screen.run_window(
@@ -141,7 +150,10 @@ def test_window_swaps_to_the_picked_video_and_plays_it_at_once(tmp_path, monkeyp
     )
     assert made == ["camera", "K02.mp4"]
     assert closed[0] == "camera" and closed[-1] == "K02.mp4"
-    assert not any(st == "setup" and src == "video" for st, src in states)  # no form
+    assert not any(st == "setup" for st, src, _w in states if src == "video")  # no form
+    assert any(w for _st, src, w in states if src == "video")  # it held on its first frame
+    assert rewinds  # the shown first frame was rewound, so Space plays from the start
+    assert not r.video_waiting  # Space played it
     assert ended == ["recording"]  # it was recording when the clip ended
     assert r.ctrl.child == "K01" and r.session.out_dir == tmp_path / "K02_new"
 
@@ -191,6 +203,22 @@ def test_focus_runs_pose_only_on_the_locked_child():
     assert calls == [3, 1]  # everyone until the lock, then one box
     assert len(first) == 3 and len(second) == 1
     assert np.allclose(second[0], halpe(320.0)[0])  # the one in the middle
+
+    # a joined video starts its next clip: the lock goes, the child is looked for among everyone
+    from live.pose import clip_starts_here
+
+    cuts = [1.0, 2.0]
+    assert not clip_starts_here(cuts, 0.5) and clip_starts_here(cuts, 1.0) and cuts == [2.0]
+    assert not clip_starts_here(cuts, 1.03) and clip_starts_here(cuts, 9.0) and cuts == []
+    video = SimpleNamespace(read=lambda: (True, frame), get=lambda _prop: 1000.0)
+    stream.cap, stream._cv2 = video, SimpleNamespace(CAP_PROP_POS_MSEC=0)
+    stream._closed, stream._camera, stream._focus = False, False, True
+    stream._model, stream._cuts = model, [1.0]
+    stream._video_index, stream._media_origin, stream._fps_anchor = 5, 0.0, None
+    stream._last_video_t, stream.source_fps = 0.03, 30.0
+    calls.clear()
+    t, keypoints, _scores, _frame = stream.read()
+    assert t == 1.0 and calls == [3] and len(keypoints) == 3 and stream._cuts == []
 
 
 def test_loading_the_same_clip_again_replaces_its_new_folder(tmp_path, monkeypatch):
@@ -301,7 +329,7 @@ def test_after_the_video_ended_only_load_video_and_quit_are_offered(tmp_path, mo
     assert r.ctrl.message == (
         "The video ended: 1 attempt saved in walk_new. O loads another video, Q quits."
     )
-    assert _keys(r) == ["H", "Q", "LOAD_VIDEO"]
+    assert _keys(r) == ["H", "W", "Q", "LOAD_VIDEO"]  # W: replay what was saved
     labels = [b.label for b in screen.buttons(r)]
     assert "VIDEO ENDED · 1 ATTEMPT SAVED" in labels
     assert [b.kind for b in screen.buttons(r) if b.key == "LOAD_VIDEO"] == ["primary"]
@@ -389,3 +417,102 @@ def test_ready_goes_above_the_start_area_label_on_a_narrow_plate(tmp_path, monke
     assert ready == label  # room for both on one line
     ready, label = ready_y(130)
     assert ready <= label - 20
+
+
+# ------------------------------------------------------------- nothing recognised in the video
+
+
+def test_a_clip_without_a_recognised_task_ends_without_a_question(tmp_path, monkeypatch):
+    monkeypatch.setattr(DemoRunner, "_judge", lambda self, bout: None)
+    r, _feed = _played(tmp_path, monkeypatch)
+    r.stream_ended()
+    assert r.ctrl.state == "idle" and r.video_done == "ended" and not r.saved
+    assert "no attempt found, nothing saved" in r.ctrl.message
+    shown = " ".join(screen.render(r, "stick", show_score=True).texts)
+    assert "Which task" not in shown and "teacher" not in shown.lower()
+    r.close()
+
+
+def _hops_from_the_first_frame(tmp_path, saved_try):
+    """A clip that starts while the child is already on one leg and never stands still."""
+    import json
+
+    import numpy as np
+
+    from common.format import make_fake_try
+    from live.convert import HALPE_TO_BODY25
+
+    hop = make_fake_try(2, "R", seconds=3.0, idle_before=0.0, idle_after=0.0)
+    folder = tmp_path / "clips" / "K01_task2_try1_R"
+    folder.mkdir(parents=True)
+    if saved_try:
+        meta = {"child": "K01", "age_months": 45, "consent_level": 2}
+        folder.with_suffix(".json").write_text(json.dumps({"meta": meta, "t": hop.t.tolist()}))
+    r = DemoRunner(tmp_path / "out", mode="gesture")
+    r.use_video(folder / "raw.mp4", (1280, 720))
+    if not saved_try:
+        for k in SETUP_KEYS:
+            r.press(k)
+    r.ctrl.preset_task = 2
+    idx = np.array(HALPE_TO_BODY25)
+    for t, p in zip(hop.t, hop.points, strict=True):
+        kp, sc = np.zeros((1, 26, 2), np.float32), np.zeros((1, 26), np.float32)
+        kp[0, idx], sc[0, idx] = p[:, :2], p[:, 2]
+        r.feed((float(t), kp, sc, None))
+    return r, hop
+
+
+def test_a_saved_try_that_starts_in_the_movement_is_judged_as_a_whole(tmp_path, monkeypatch):
+    from live.bouts import BoutSplitter
+
+    monkeypatch.setattr(BoutSplitter, "update", lambda *a, **k: [])  # no still child: no start
+    r, hop = _hops_from_the_first_frame(tmp_path, saved_try=True)
+    r.stream_ended()
+    assert r.video_saved == 1 and r.presentation_results[-1]["task"] == 2
+    assert r.presentation_results[-1]["duration_s"] == float(hop.t[-1] - hop.t[0])
+    r.close()
+
+
+def test_other_clips_and_stopped_ones_are_not_judged_as_a_whole(tmp_path, monkeypatch):
+    from live.bouts import BoutSplitter
+
+    monkeypatch.setattr(BoutSplitter, "update", lambda *a, **k: [])
+    r, _hop = _hops_from_the_first_frame(tmp_path / "a", saved_try=False)
+    r.stream_ended()
+    assert r.video_saved == 0
+    r.close()
+    r, _hop = _hops_from_the_first_frame(tmp_path / "b", saved_try=True)
+    r._do_stop()  # the operator stops it before the end
+    assert r.video_saved == 0
+    r.close()
+
+
+def test_a_held_video_waits_for_space_and_nothing_else_starts_it(tmp_path):
+    r = DemoRunner(tmp_path, mode="gesture", source="webcam")
+    for k in SETUP_KEYS:
+        r.press(k)
+    r.use_video(Path("clip_K05.mp4"), (1280, 720))
+    assert not r.video_waiting  # use_video resets it; the window sets it once the clip is open
+    frame0 = np.zeros((720, 1280, 3), np.uint8)
+    stream = SimpleNamespace(
+        cap=SimpleNamespace(read=lambda: (True, frame0), set=lambda *a: None, get=lambda p: 0.0)
+    )
+    screen._hold_video_at_start(r, stream)
+    assert r.video_waiting and r.last_frame is frame0 and r.last_points is None
+    labels = {(b.key, b.label) for b in screen.buttons(r)}
+    assert ("SPACE", "Play video") in labels
+    texts = screen.render(r, "camera", show_score=True).texts
+    assert "VIDEO READY" in texts and "SPACE · PLAY FROM THE START" in texts
+    state = r.ctrl.state
+    r.press("B")  # any other key does not play it
+    assert r.video_waiting
+    r.ctrl.state = state
+    r.press("SPACE")
+    assert not r.video_waiting and r.ctrl.state == state  # no manual recording was started
+    assert "VIDEO READY" not in screen.render(r, "camera", show_score=True).texts
+
+
+def test_a_camera_or_fake_stream_is_never_held(tmp_path):
+    r = DemoRunner(tmp_path, mode="gesture", source="webcam")
+    screen._hold_video_at_start(r, SimpleNamespace())  # no cap: nothing happens
+    assert not r.video_waiting

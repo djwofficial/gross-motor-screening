@@ -500,6 +500,10 @@ class Runner:
     video_done: str | None = None
     video_saved = 0  # attempts saved from that video
     video_length_s: float | None = None  # the clip's length, when the file tells it
+    # a loaded clip holds on its first frame until Space, so its start is never missed while
+    # the file dialog or the fullscreen switch still hides the window (Daryn, 2026-12-21)
+    video_waiting = False
+    video_cuts: list[float] | tuple = ()  # a joined video: the seconds its next clips start at
 
     def __init__(
         self,
@@ -669,6 +673,14 @@ class Runner:
         if k == "M" and previous_state in ("idle", "ready"):
             self._toggle_microphone()
             return
+        if (
+            self.video_waiting
+            and k in ("SPACE", "ENTER")
+            and previous_state in ("idle", "ready", "readiness")
+        ):
+            self.video_waiting = False  # play the held clip; run_window starts reading it
+            self.ctrl.message = ""
+            return
         self._apply(self.ctrl.key(k, now))
         if previous_state != "setup" and self.ctrl.state == "setup":
             self.mic_enabled = False
@@ -793,6 +805,8 @@ class Runner:
         self.source = "video"
         self.video_name = video_name(path)
         self.video_done, self.video_saved, self.video_length_s = None, 0, None
+        self.video_waiting = False  # app.screen sets it once the clip is open
+        self.video_cuts = video_cuts(path)
         self.frame_size = tuple(frame_size)
         self.start_area = load_start_area(
             self.out_dir / "start_area.json", frame_size=self.frame_size
@@ -1305,7 +1319,13 @@ class PoseWorker:
     window with take(). An OSError from the stream (e.g. no camera frame for 5 s) is kept in
     .error; .ended is True once the stream has no more frames. paced=True plays a fake stream
     (which answers instantly) or a video file at the speed of its own time stamps.
+
+    resting = True while nobody uses the camera picture (app.screen: the setup form, a replay):
+    one frame every REST_S seconds, enough to notice a lost camera, so the laptop stays cool.
+    False wakes it at once. A paced stream never rests: it would fall behind its own clock.
     """
+
+    REST_S = 0.5
 
     def __init__(self, stream, paced: bool = False, max_items: int = 8):
         self.stream, self.paced = stream, paced
@@ -1313,13 +1333,27 @@ class PoseWorker:
         self.error: Exception | None = None
         self.ended = False
         self._stop = threading.Event()
+        self._awake = threading.Event()
+        self._awake.set()
         self.thread = threading.Thread(target=self._run, name="pose-worker", daemon=True)
         self.thread.start()
+
+    @property
+    def resting(self) -> bool:
+        return not self._awake.is_set()
+
+    @resting.setter
+    def resting(self, on: bool) -> None:
+        if on and not self.paced:
+            self._awake.clear()
+        else:
+            self._awake.set()
 
     def _run(self):
         t_start, t_first = time.monotonic(), None
         try:
             while not self._stop.is_set():
+                self._awake.wait(self.REST_S)  # returns at once unless resting
                 item = self.stream.read()
                 if item is None:
                     break
@@ -1354,6 +1388,7 @@ class PoseWorker:
     def stop(self, timeout: float = 6.0) -> bool:
         """Ask the thread to stop; True if it did within timeout (a camera read can take 5 s)."""
         self._stop.set()
+        self._awake.set()
         self.thread.join(timeout)
         return not self.thread.is_alive()
 
@@ -1383,6 +1418,51 @@ def child_from_video(path) -> tuple[str, int, int] | None:
         return None
 
 
+def video_cuts(path) -> list[float]:
+    """The seconds at which a joined video (scripts.join_child_videos) starts its second and later
+    clips, from the <name>.json next to its folder; [] for any other clip."""
+    try:
+        record = Path(path).parent.with_suffix(".json")
+        starts = json.loads(record.read_text(encoding="utf-8"))["meta"]["starts_s"]
+        return sorted(float(s) for s in starts)[1:]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def video_times(path) -> list[float]:
+    """The real second of every frame of a saved try's raw.mp4, from the <name>.json next to its
+    folder; [] when there are none that can be used. The file itself has even steps, the webcam
+    had not (live.pose.PoseStream, times)."""
+    path = Path(path)
+    if path.name != "raw.mp4" or not path.parent.name:
+        return []
+    try:
+        record = path.parent.with_suffix(".json")
+        t = np.asarray(json.loads(record.read_text(encoding="utf-8"))["t"], dtype=np.float64)
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    if t.ndim != 1 or len(t) < 2 or not np.isfinite(t).all() or np.any(np.diff(t) <= 0):
+        return []
+    return t.tolist()
+
+
+def saved_child(path) -> np.ndarray | None:
+    """The points (25, 3) of the child in the first frame of a saved try's raw.mp4, from the
+    <name>.json next to its folder, or None (live.pose.PoseStream, person)."""
+    path = Path(path)
+    if path.name != "raw.mp4" or not path.parent.name:
+        return None
+    try:
+        record = path.parent.with_suffix(".json")
+        points = json.loads(record.read_text(encoding="utf-8"))["points25"]
+        first = np.asarray(points[0], dtype=np.float32)
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return None
+    if first.shape != (25, 3) or not np.isfinite(first).all() or not first[:, 2].any():
+        return None
+    return first
+
+
 def _stream_size(stream) -> tuple[int, int]:
     import cv2
 
@@ -1409,6 +1489,9 @@ def video_opener(pose_mode: str, device: str, detect_every: int = VIDEO_DETECT_E
             device=device,
             focus=True,
             detect_every=detect_every,
+            cuts=video_cuts(path),
+            times=video_times(path),
+            person=saved_child(path),
         )
         return stream, _stream_size(stream)
 

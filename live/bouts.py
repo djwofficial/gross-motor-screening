@@ -4,7 +4,8 @@ One recording in the gesture flow (app.demo) can hold several tasks in a row: st
 hop, jump. A bout starts when the child moves away from a still, both-feet-down pose and ends when
 they have been still WITH BOTH FEET DOWN for END_STILL_S (BoutSegmenter: live.segment.Segmenter by
 Theresia, with the stillness counted only while both feet are down, so a still one-leg stand does
-not end the moment the foot comes down, and a short touch-down does not end it either). Right after
+not end the moment the foot comes down, and a short touch-down does not end it either). A foot that
+is hidden behind the standing leg is not down (live.segment.foot_still_up, 2026-12-23). Right after
 an end the child already stands still, so the next movement starts the next bout at once. A stand
 that goes straight into hopping, without putting the foot down, is cut at the first hop
 (split_stand_then_hop, from features.clues.timeline(2)).
@@ -30,6 +31,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from common import body25 as b
+from features.clues import lifts, timeline
 from live.segment import Segmenter
 
 READY_STILL_S = 0.6  # guess: still this long before a bout can start (Segmenter default 1.0)
@@ -60,11 +62,12 @@ class Bout:
         return float(self.frames[-1][0] - self.frames[0][0])
 
 
-def split_stand_then_hop(points: np.ndarray, t: np.ndarray) -> list[tuple[int, int]]:
-    """Frame ranges [(i0, i1), ...]: one range, or two when a long stand runs into hops."""
+def split_stand_then_hop(
+    points: np.ndarray, t: np.ndarray, held: bool = False
+) -> list[tuple[int, int]]:
+    """Frame ranges [(i0, i1), ...]: one range, or two when a long stand runs into hops. held: the
+    child stood still with the raised foot hidden, which timeline(2) takes for both feet down."""
     whole = [(0, len(t))]
-    from features.clues import timeline
-
     try:
         events = timeline(2, points, t - t[0])
     except ValueError:
@@ -74,9 +77,10 @@ def split_stand_then_hop(points: np.ndarray, t: np.ndarray) -> list[tuple[int, i
         return whole
     first = hops[0]["start_s"]
     before = [e for e in events if e["end_s"] <= first + 1e-6]
-    if not before or before[-1]["state"] != "pause":
-        return whole
-    if before[-1]["end_s"] - before[-1]["start_s"] < STAND_BEFORE_HOP_S:
+    up = [before[-1]["start_s"]] if before and before[-1]["state"] == "pause" else []
+    if held:
+        up += [s0 for s0, s1, _ in lifts(points, t - t[0]) or [] if s0 <= first <= s1]
+    if not up or first - min(up) < STAND_BEFORE_HOP_S:
         return whole
     cut = int(np.searchsorted(t - t[0], first))
     if cut < 2 or len(t) - cut < 2:
@@ -96,8 +100,10 @@ class BoutSegmenter(Segmenter):
         self.calm_since: float | None = None
         self.ground: tuple[float, np.ndarray] | None = None
         self.primed = False  # BoutSplitter.prime(): the first calm frame is the ready pose
+        self.held = False  # a still second did not end this bout: a raised foot was hidden
 
     def update(self, points, t: float) -> str:
+        self._see(points, t)
         f = self._features(points)
         if f is None:
             if (
@@ -123,6 +129,9 @@ class BoutSegmenter(Segmenter):
         calm_for = 0.0 if self.calm_since is None else t - self.calm_since
         if self.state == "recording":
             if calm_for >= self.p["end_still_s"]:
+                if self._still_up(calm_for):
+                    self.held = True
+                    return "recording"
                 # calm with both feet down = the ready pose of the next bout: no second wait
                 self.state, self.rest = "ready", shape.copy()
                 return "end"
@@ -197,8 +206,9 @@ class BoutSplitter:
         if ev == "end":
             return self._close()
         if t - self.cur[0][0] > self.max_bout_s:
+            done = self._close()
             self.seg.reset()
-            return self._close()
+            return done
         return []
 
     def flush(self, until_t: float | None = None) -> list[Bout]:
@@ -207,13 +217,15 @@ class BoutSplitter:
             return []
         if until_t is not None:
             self.cur = [f for f in self.cur if f[0] < until_t]
+        done = self._close()
         self.seg.reset()
-        return self._close()
+        return done
 
     def _close(self) -> list[Bout]:
         frames, self.cur = self.cur, None
+        held, self.seg.held = self.seg.held, False
         if not frames or len(frames) < 2:
             return []
         t = np.array([f[0] for f in frames], dtype=np.float64)
         pts = np.stack([f[1] for f in frames]).astype(np.float32)
-        return [Bout(frames[a:z]) for a, z in split_stand_then_hop(pts, t)]
+        return [Bout(frames[a:z]) for a, z in split_stand_then_hop(pts, t, held)]

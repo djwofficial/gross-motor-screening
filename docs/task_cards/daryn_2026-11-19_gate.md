@@ -109,4 +109,6 @@ Verification checks:
 
 **Re-freeze note (2026-11-20):** All 4 models (`task1_rf.joblib`, `task2_rf.joblib`, `task3_rf.joblib`, `task_classifier.joblib`) are re-frozen before the Nov 25 dry run (`#11/#43`). Any JSON runs saved before `2026-11-20` used the old clues/models and must be rescored or treated as pre-update.
 
+**Clue note (2026-12-23, Daryn):** `one_foot_s` and `touchdowns` now also count a foot that is hidden behind the standing leg (`features.clues.one_foot`), and the time starts again when the child changes feet. `models/task1_rf.joblib` was **not** trained again: on group B, split by child, 5 folds x 5 seeds, the same model with the new numbers gets macro-F1 `0.652` / kappa `0.617` (before `0.640` / `0.600`; trained again `0.645` / `0.613`). That is "no loss", not a gain. `runs/clue_table.csv` still holds the old numbers: do not run `train_rf --save` on a new table by accident. The team's 9 adult stands go from 5 to 9 Perfect. Stands saved before this date can get another score in `rescore.py`.
+
 **Tests:** `tests/contracts/test_model.py`, `tests/contracts/test_clues.py`, `tests/test_train_rf.py`, `tests/test_clues_task1.py`, `tests/test_clues_task2.py`, `tests/test_clues_task3_frontal.py`, `tests/test_live_long_jump.py`, and `tests/test_model_marty.py` stay green.

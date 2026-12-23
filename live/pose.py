@@ -31,6 +31,8 @@ from live.convert import HALPE_TO_BODY25
 # Operational timeouts, not measured camera performance requirements.
 _SHUTDOWN_TIMEOUT_S = 2.0
 
+_MODEL_PARTS = ("det_model", "pose_model")  # the two rtmlib models inside BodyWithFeet
+
 
 def _iou(box: np.ndarray, boxes: np.ndarray) -> np.ndarray:
     """Overlap (intersection over union) of one x1, y1, x2, y2 box with each of boxes (N, 4)."""
@@ -40,6 +42,38 @@ def _iou(box: np.ndarray, boxes: np.ndarray) -> np.ndarray:
     area = (box[2] - box[0]) * (box[3] - box[1])
     areas = (boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])
     return inter / np.maximum(area + areas - inter, 1e-9)
+
+
+def rest_between_frames(*tools) -> None:
+    """Let the CPU threads of rtmlib models sleep while they wait for the next frame.
+
+    ONNX Runtime keeps its threads spinning after every run. At 30 fps they never slept: the two
+    pose models used about 20 W, now about 5 W, with the same points to the last bit. Waking the
+    threads costs about 1.5 ms per frame (camera to points: 15.5 to 17 ms on the MacBook camera,
+    still 30 fps; M4 Pro, 2026-12-22). rtmlib 0.0.16 builds its sessions without options
+    (rtmlib/tools/base.py), so each one is opened again here. CUDA is left alone: not measured.
+    """
+    for tool in tools:
+        kind = getattr(tool, "backend", None), getattr(tool, "device", None)
+        if kind != ("onnxruntime", "cpu"):
+            continue
+        import onnxruntime
+
+        options = onnxruntime.SessionOptions()
+        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        tool.session = onnxruntime.InferenceSession(
+            tool.onnx_model, options, providers=tool.session.get_providers()
+        )
+
+
+def clip_starts_here(cuts: list[float], t: float) -> bool:
+    """True when t has reached the next cut of a joined video (scripts.join_child_videos); the
+    cuts that are reached are taken off the list."""
+    hit = False
+    while cuts and t >= cuts[0] - 1e-3:
+        cuts.pop(0)
+        hit = True
+    return hit
 
 
 class PoseStream:
@@ -58,11 +92,23 @@ class PoseStream:
     without focus; n=3 moved them by 0.01 torso lengths (median; 0.05 at the 95th percentile)
     on one crowded 1280x720 clip at twice the speed, and changed the score of 1 of 4 clips
     (2026-12-17), so it is for demos, not for re-testing the model.
+
+    times: the real second of every frame of a recorded file, when it is known. raw.mp4 is written
+    with even steps, but a webcam drops frames (33 and 67 ms steps on testing day), and the hop
+    counter notices: with even steps "3 or more hops" changed on 5 of 25 recordings (2026-12-22).
+    Used only when there is exactly one time per frame; otherwise the file's own clock counts.
+
+    person: the points (25, 3) of the child in the first frame of that saved try (with focus, and
+    only when its times fit). On the day the child was locked before the recording started; the
+    clip alone made the start rule take a bystander on 3 of 98 recordings (2026-12-22).
     """
 
     FOCUS_MIN_IOU = 0.3  # guess: the child's box in the next frame overlaps the last one this much
     FOCUS_BOX_MARGIN = 0.15  # between detections: the last pose's box, grown by this per side
     FOCUS_MIN_POINT_SCORE = 0.3
+
+    _times: list[float] | tuple = ()  # no known frame times: the file's own clock
+    _person: np.ndarray | None = None  # who to lock on in the first frame, when it is known
 
     def __init__(
         self,
@@ -72,6 +118,9 @@ class PoseStream:
         backend: str = "onnxruntime",
         focus: bool = False,
         detect_every: int = 1,
+        cuts=(),
+        times=(),
+        person=None,
     ):
         if isinstance(source, (int, np.integer)) and source < 0:
             raise ValueError("Camera index must be zero or greater")
@@ -103,6 +152,7 @@ class PoseStream:
         self._focus_box = None
         self._focus_pose_box = None
         self._focus_frames = 0
+        self._cuts = sorted(float(c) for c in cuts)  # a joined video: its next clips start here
         self.cap = cv2.VideoCapture(int(source) if self._camera else os.fspath(source))
         self.t0 = time.perf_counter()
         try:
@@ -116,6 +166,10 @@ class PoseStream:
             self.source_fps = (
                 reported_fps if math.isfinite(reported_fps) and reported_fps > 0 else None
             )
+            if len(times) and not self._camera:
+                if len(times) == int(self.cap.get(cv2.CAP_PROP_FRAME_COUNT)):
+                    self._times = [float(s) for s in times]
+                    self._person = person
             if self._camera:
                 self._thread = threading.Thread(
                     target=self._capture_camera, name="pose-camera-capture", daemon=True
@@ -147,6 +201,7 @@ class PoseStream:
                     backend=self._backend,
                     device=self._device,
                 )
+                rest_between_frames(*(getattr(self._model, n, None) for n in _MODEL_PARTS))
             except BaseException as exc:
                 self._close_after_error(exc)
                 raise
@@ -198,6 +253,13 @@ class PoseStream:
                     self._condition.notify_all()
 
     def _video_timestamp(self):
+        if self._times:
+            if self._video_index < len(self._times):
+                self._last_video_t = self._times[self._video_index] - self._times[0]
+            else:  # more frames than the file said it has
+                self._last_video_t += 1.0 / (self.source_fps or 30.0)
+            self._video_index += 1
+            return self._last_video_t
         media_s = float(self.cap.get(self._cv2.CAP_PROP_POS_MSEC)) / 1000.0
         valid_media = math.isfinite(media_s) and media_s >= 0
         if self._video_index == 0:
@@ -255,6 +317,8 @@ class PoseStream:
                     self.close()
                     return None
                 t = self._video_timestamp()
+                if clip_starts_here(self._cuts, t):  # the child may stand somewhere else now
+                    self._focus_tracker = self._focus_box = self._focus_pose_box = None
             keypoints, scores = self._focused(model, frame, t) if self._focus else model(frame)
             keypoints = np.asarray(keypoints, dtype=np.float32).reshape(-1, 26, 2)
             scores = np.asarray(scores, dtype=np.float32).reshape(-1, 26)
@@ -288,7 +352,15 @@ class PoseStream:
         keypoints, scores = model.pose_model(frame, bboxes=use)
         keypoints = np.asarray(keypoints, dtype=np.float32).reshape(-1, 26, 2)
         scores = np.asarray(scores, dtype=np.float32).reshape(-1, 26)
-        i = self._focus_tracker.update(halpe_to_body25(keypoints, scores), t) if len(use) else None
+        people25 = halpe_to_body25(keypoints, scores)
+        person, self._person = self._person, None
+        if person is not None and len(use) and self._focus_tracker.start_on(person, t):
+            i = self._focus_tracker.update(people25, t)
+            if i is not None:  # only this person, so the window's own tracker takes them too
+                self._focus_box = use[i].copy()
+                return keypoints[i : i + 1], scores[i : i + 1]
+            self._focus_tracker.reset()  # not there: choose as for any other clip
+        i = self._focus_tracker.update(people25, t) if len(use) else None
         self._focus_box = None if i is None else use[i].copy()
         self._focus_pose_box = None
         if i is not None and self._detect_every > 1:

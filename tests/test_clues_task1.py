@@ -1,11 +1,15 @@
 """Behaviour tests for the task 1 timeline and clues (Louise, #20). Fake tries only."""
 
+import subprocess
+import sys
+from pathlib import Path
+
 import numpy as np
 import pytest
 
 from common import body25 as b
 from common.format import make_fake_try
-from features.clues import compute, timeline
+from features.clues import compute, explain, timeline
 
 
 def _both_feet(seconds=4.0):
@@ -183,3 +187,22 @@ def test_stagger_clues_handle_missing_wrists_and_short_stretch():
     assert c["wrist_speed"] == 0.0
     assert c["hip_speed"] > 0.0
     assert all(isinstance(v, float) and np.isfinite(v) and v >= 0.0 for v in c.values())
+
+
+def test_the_clues_load_nothing_from_app():
+    """app/ and live/ import features/, never the other way round (training uses the clues alone)."""
+    code = "import sys, features.clues; assert not [m for m in sys.modules if m.split('.')[0] in ('app', 'live')]"
+    subprocess.run(
+        [sys.executable, "-c", code], check=True, cwd=Path(__file__).resolve().parents[1]
+    )
+
+
+def test_a_gap_in_the_middle_of_a_stand_is_unknown_and_not_a_foot_down():
+    """Nobody saw the feet from 2.0 to 2.4 s, so nobody saw one come down."""
+    tr = make_fake_try(1, "L", seconds=5)
+    points = tr.points.copy()
+    gone = np.flatnonzero((tr.t >= 2.0) & (tr.t < 2.4))
+    points[np.ix_(gone, [b.L_ANKLE, b.R_ANKLE, b.L_HEEL, b.R_HEEL])] = 0.0
+    events = timeline(1, points, tr.t)
+    assert [e["state"] for e in events if 2.0 <= e["start_s"] < 2.3] == ["unknown"]
+    assert "foot down at 2.0 s" not in explain(1, compute(1, points, tr.t), events)

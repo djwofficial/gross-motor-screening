@@ -406,6 +406,17 @@ MIN_RUN_S = 0.2
 WOBBLE_SPEED = 0.25
 SMOOTH_S = 0.2
 
+# A foot that is raised behind the standing leg is hidden, and the pose model then draws it on top of
+# the standing foot, as if it had come down (4 of the team's 9 clips of 2026-11-15, a real camera and
+# our own pose model). It shows: the ankles lie closer together than two feet can stand, and the pose
+# model is less sure of them. Such a foot is still up (Daryn, 2026-12-23: for the score too).
+CLOSE = 0.10  # ankles closer than this (torso lengths) can't stand next to each other
+NEARER = 0.9  # or: closer than this share of their distance at rest,
+LESS_SURE = 0.10  # while the lower point score of the two is this much lower than at rest
+FACING = 0.6  # and not while the hips look narrower than this share of their width at rest (a turn)
+REST_S = 0.15  # a shorter wait before the first lift does not show how the feet stand at rest
+STEP_SMOOTH_S = 1 / 30  # the middle value of the frames this close removes a single bad frame
+
 _BOTH, _ONE, _WOBBLE, _UNK = "both_feet", "steady", "wobble", UNKNOWN
 _ON_ONE_FOOT = (_ONE, _WOBBLE)
 
@@ -505,20 +516,83 @@ def _smoothed_speed_2d(xy: np.ndarray, t: np.ndarray) -> np.ndarray:
     return np.hypot(np.gradient(sx, t), np.gradient(sy, t))
 
 
-def _frame_states_task1(q: np.ndarray, t: np.ndarray) -> tuple[list[str], np.ndarray]:
-    yl = _foot_height(q, b.L_ANKLE, b.L_HEEL)
-    yr = _foot_height(q, b.R_ANKLE, b.R_HEEL)
-    gap = np.abs(yl - yr)
-    speed = _smoothed_speed_1d(q[:, b.MID_HIP, 0], t)
-    states = []
-    for g, v in zip(gap, speed, strict=True):
-        if np.isnan(g):
-            states.append(_UNK)
-        elif g <= ONE_FOOT_GAP:
-            states.append(_BOTH)
-        else:
-            states.append(_WOBBLE if v > WOBBLE_SPEED else _ONE)
-    return states, gap
+def _near_median(x: np.ndarray, t: np.ndarray, half_s: float) -> np.ndarray:
+    """Per frame, the middle value of the frames at most half_s seconds away (any frame rate). All frames
+    with the same number of neighbours at once: live, this runs several times a second."""
+    lo = np.searchsorted(t, t - half_s - _TIME_EPS, side="left")
+    n_near = np.searchsorted(t, t + half_s + _TIME_EPS, side="right") - lo
+    out = np.empty(x.shape, dtype=np.float64)
+    for n in np.unique(n_near):
+        k = np.flatnonzero(n_near == n)
+        out[k] = np.nanmedian(x[lo[k][:, None] + np.arange(n)], axis=1)
+    return out
+
+
+def one_foot(q: np.ndarray, t: np.ndarray) -> tuple[list[tuple[int, int, str]], list[list]] | None:
+    """Every stretch with one foot up, from normalized points: [(first frame, first frame after it,
+    raised foot "L"/"R")], a hidden foot counted as up; and the runs of all frames, for the timeline
+    around them. None when no frame has both feet. A stretch needs a height difference of LIFT_PEAK
+    somewhere, runs under MIN_RUN_S are flickers, and a change of feet starts a new stretch."""
+    left, right = _foot_height(q, b.L_ANKLE, b.L_HEEL), _foot_height(q, b.R_ANKLE, b.R_HEEL)
+    lift = right - left  # > 0: the right foot is up
+    missing = np.isnan(lift)
+    if missing.all():
+        return None
+
+    def steady(x: np.ndarray) -> np.ndarray:
+        ok = np.isfinite(x)
+        return _near_median(np.interp(t, t[ok], x[ok]), t, STEP_SMOOTH_S) if ok.any() else x
+
+    ankles = q[:, b.R_ANKLE] - q[:, b.L_ANKLE]
+    near = steady(np.hypot(ankles[:, 0], ankles[:, 1]))
+    sure = steady(np.minimum(q[:, b.R_ANKLE, 2], q[:, b.L_ANKLE, 2]))
+    hips = steady(np.abs(q[:, b.R_HIP, 0] - q[:, b.L_HIP, 0]))
+    up = np.abs(np.where(missing, 0.0, lift)) > ONE_FOOT_GAP
+    first = next((i for on, i, _ in _merge_short(_runs(up.tolist()), t, MIN_RUN_S) if on), None)
+    if first is None:
+        up = hidden = np.zeros(len(t), dtype=bool)  # flickers only: both feet stayed down
+    else:
+        if t[first] - t[0] >= REST_S - _TIME_EPS:
+            near_rest, sure_rest = np.median(near[:first]), np.median(sure[:first])
+            wide = np.median(hips[:first])
+        else:  # the try starts with a foot up
+            wide = np.median(hips[up])
+            near_rest, sure_rest = 0.8 * wide, np.percentile(sure, 90)
+        over = (near < CLOSE) | ((sure < sure_rest - LESS_SURE) & (near < NEARER * near_rest))
+        over &= near_rest > CLOSE  # that close at rest too (seen from the side): says nothing
+        hidden = over & (hips >= FACING * wide)
+    state = np.where(up, np.where(lift > 0, "R", "L"), np.where(hidden, "hidden", "down"))
+    state = np.where(missing, _UNK, state)
+    runs = _merge_short(_runs(state.tolist()), t, MIN_RUN_S)
+
+    out: list[tuple[int, int, str]] = []
+    now: list | None = None  # [first frame, raised foot, highest]
+    for s, i, j in [*runs, ["end", len(t), len(t)]]:
+        if s == "hidden":
+            continue  # goes on when a foot was up, means nothing before that
+        if s in ("R", "L"):
+            high = float(np.nanmax(np.abs(lift[i : j + 1])))
+            if now and s == now[1]:
+                now[2] = max(now[2], high)
+                continue
+            if now and high < LIFT_PEAK and hidden[i : j + 1].mean() >= 0.5:
+                continue  # the hidden foot, drawn a little lower than the standing one
+        if now and now[2] >= LIFT_PEAK:
+            out.append((now[0], i, now[1]))
+        now = [i, s, high] if s in ("R", "L") else None
+    return out, runs
+
+
+def lifts(points: np.ndarray, t: np.ndarray) -> list[tuple[float, float, str]] | None:
+    """The stretches of one_foot() in seconds: [(from s, to s, raised foot "L"/"R")] in time order; [] when
+    both feet stay down, None without a trunk or feet."""
+    try:
+        found = one_foot(normalize(points), t)
+    except ValueError:  # no torso in the try
+        return None
+    if found is None:
+        return None
+    return [(float(t[i]), float(t[min(j, len(t) - 1)]), foot) for i, j, foot in found[0]]
 
 
 def _drop_low_lifts(runs: list[list], gap: np.ndarray) -> list[list]:
@@ -548,16 +622,34 @@ def _drop_low_lifts(runs: list[list], gap: np.ndarray) -> list[list]:
 
 
 def _timeline_task1(points: np.ndarray, t: np.ndarray) -> list[dict]:
+    """The stretches of one_foot() cut into steady and wobble, both_feet or unknown around them. A
+    change of feet is a both_feet event of 0 s."""
     try:
         q = normalize(points)
     except ValueError:  # no neck/mid-hip anywhere: torso length unknown
         return _whole(t)
-    states, gap = _frame_states_task1(q, t)
-    runs = _drop_low_lifts(_merge_short(_runs(states), t, MIN_RUN_S), gap)
+    found = one_foot(q, t)
+    if found is None:
+        return _whole(t)
+    stretches, runs = found
+    speed = _smoothed_speed_1d(q[:, b.MID_HIP, 0], t)
+    inside = [_WOBBLE if v > WOBBLE_SPEED else _ONE for v in speed]
+    spans: list[tuple[int, str]] = []  # (first frame, state); each span runs to the next one
+    at = 0
+    for i0, i1, _foot in [*stretches, (len(t), len(t), "")]:
+        if 0 < at == i0 < len(t):
+            spans.append((i0, _BOTH))  # the other foot took over
+        for s, i, j in runs:
+            state = _UNK if s == _UNK else _BOTH
+            if max(i, at) < min(j + 1, i0) and (not spans or spans[-1][1] != state):
+                spans.append((max(i, at), state))
+        cut = [[s, i + i0, j + i0] for s, i, j in _runs(inside[i0:i1])]
+        spans += [(i, s) for s, i, _j in _merge_short(cut, t, MIN_RUN_S)]
+        at = i1
     events = []
-    for k, (state, i0, _i1) in enumerate(runs):
-        end = t[runs[k + 1][1]] if k + 1 < len(runs) else t[-1]
-        events.append({"start_s": float(t[i0]), "end_s": float(end), "state": state})
+    for k, (i, state) in enumerate(spans):
+        end = t[spans[k + 1][0]] if k + 1 < len(spans) else t[-1]
+        events.append({"start_s": float(t[i]), "end_s": float(end), "state": state})
     return events
 
 
@@ -582,8 +674,10 @@ def _clues_task1(points: np.ndarray, t: np.ndarray, events: list[dict]) -> dict[
 
     longest = max(stretches, key=lambda s: s[1] - s[0])
     out["one_foot_s"] = float(longest[1] - longest[0])
-    # the lifted foot came down and went up again: both-feet events between two stretches
-    out["touchdowns"] = float(len(stretches) - 1)
+    # the lifted foot came down and went up again: both-feet events between two stretches, but not
+    # those of 0 s (a change of feet)
+    pairs = zip(stretches, stretches[1:], strict=False)
+    out["touchdowns"] = float(sum(after[0] > before[1] for before, after in pairs))
     out["wobble_s"] = float(sum(e["end_s"] - e["start_s"] for e in events if e["state"] == _WOBBLE))
 
     q = normalize(points)
@@ -608,7 +702,7 @@ def _clues_task1(points: np.ndarray, t: np.ndarray, events: list[dict]) -> dict[
         yl = _foot_height(q, b.L_ANKLE, b.L_HEEL)
         yr = _foot_height(q, b.R_ANKLE, b.R_HEEL)
         gap_core = np.abs(yl[core] - yr[core])
-        gap_core = gap_core[np.isfinite(gap_core)]
+        gap_core = gap_core[gap_core > ONE_FOOT_GAP]  # not while the raised foot is hidden
         if gap_core.size >= 2:
             out["lift_std"] = float(np.std(gap_core))
         wrist_p90: list[float] = []
@@ -812,6 +906,9 @@ def _moments_task1(events: list[dict]) -> list[str]:
     prev = None
     for e in events:
         s = e["state"]
+        if s == _BOTH and prev in _ON_ONE_FOOT and e["start_s"] == e["end_s"]:
+            out.append(f"changed feet at {e['start_s']:.1f} s")
+            continue
         if s in _ON_ONE_FOOT and prev not in _ON_ONE_FOOT:
             extra = " with a wobble" if s == _WOBBLE else ""
             out.append(f"foot up at {e['start_s']:.1f} s{extra}")
