@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from app import hop, knees, landing, one_leg, stops, swing
+from app import knees, landing, one_leg, stops, swing
 from app.observe import RULES
 from common import body25 as b
 from common.geometry import normalize, torso_length
@@ -52,7 +52,9 @@ HANDS = ((b.R_SHOULDER, b.R_ELBOW, b.R_WRIST), (b.L_SHOULDER, b.L_ELBOW, b.L_WRI
 class Glow:
     """A part of the body that glows. heat: one value per frame of the try."""
 
-    kind: str  # "spot": a ball on every joint, "limb": along the joints, "trail": the way of a joint
+    kind: (
+        str  # "spot": a ball on every joint, "limb": along the joints, "trail": the way of a joint
+    )
     joints: tuple[int, ...]
     heat: np.ndarray
     size: float = 0.3  # radius in torso lengths
@@ -510,9 +512,7 @@ def _ring(body: Body, side: str, when: np.ndarray) -> np.ndarray:
 
 
 def _balanced(body: Body, e: Evidence) -> None:
-    e.about = (
-        "The feet get hotter the further they move away from where the child landed (rings)."
-    )
+    e.about = "The feet get hotter the further they move away from where the child landed (rings)."
     feet, when = _feet(body)
     if when is None:
         return
