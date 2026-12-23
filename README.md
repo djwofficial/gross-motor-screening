@@ -77,7 +77,8 @@ How the window works:
 - **crossed arms (X)** stops it and every attempt is saved as its own try
 - a movement the app does not recognise as a task is skipped (not shown, not saved)
 - a **click on the result card** holds it on screen (click again to let it go); a **click on a
-  saved task on the right** opens its card again as a popup, with REPLAY, LABEL VIDEOS and CLOSE buttons
+  task on the right** opens its card again as a popup, also when it was not recorded; a saved one
+  has REPLAY and LABEL VIDEOS buttons too
 - **W** (or REPLAY on the popup) replays the saved attempts of this child in the
   window: stick figure, timeline and answers, with the camera picture behind it only for consent
   level 3 with a saved video. Space pauses, A / D earlier / later attempt, S slow motion, a click

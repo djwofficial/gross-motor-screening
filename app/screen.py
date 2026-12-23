@@ -1411,10 +1411,17 @@ def _can_replay(runner) -> bool:
     return paths is not None and bool(paths()) and not cards_waiting(runner)
 
 
+def _rows_open(runner) -> bool:
+    """True while a click on a sidebar row opens its card again. Not during a recording: the card
+    would cover the child."""
+    c = runner.ctrl
+    return c.state in ("idle", "ready") and not c.stop_requested and not cards_waiting(runner)
+
+
 def _row_hit(runner, x, y):
-    """A click on a saved attempt in the sidebar: ("POPUP", its result), or None."""
+    """A click on an attempt in the sidebar, saved or not: ("POPUP", its result), or None."""
     a = _ANIM.get(runner)
-    if a is None or not _can_replay(runner):
+    if a is None or not _rows_open(runner):
         return None
     for rx, ry, rw, rh, r in a.row_rects:
         if rx <= x < rx + rw and ry <= y < ry + rh:
@@ -3019,16 +3026,21 @@ def _history_rows(
     flash: float,
     extra: list[str],
     reserve: bool = False,
+    opens: bool = False,
+    pointer: tuple | None = None,
 ) -> list[tuple]:
     """Right sidebar: one cyber row per attempt, newest on top; the newest flashes on landing.
-    Returns (x, y, w, h, saved try) of the rows that were saved: a click on one replays it.
+    Returns (x, y, w, h, result) of every row: a click on one opens its card again.
 
-    reserve: keep the top slot free for the result box that is flying in."""
+    reserve: keep the top slot free for the result box that is flying in.
+    opens: a click works now, so say so and light up the row under the pointer."""
     rects = []
     x, y, w = _sidebar_geom(top)
     cv.fade_x(x - 140, top - 20, w + PAD + 140, H - top - 60, BG, 0.0, 0.8, v_feather=64)
     cv.rrect(x, top + 4, 3, 14, 0, fill=ACCENT)
     cv.text(x + 10, top + 11, title, 13, "bold", ACCENT, "lm", shadow=True, tracking=1.8)
+    if opens and rows:
+        cv.text(x + w, top + 11, "CLICK TO OPEN", 12, "semibold", DIM, "rm", shadow=True)
     for line in extra:
         cv.text(x, y + 4, line, 14, "semibold", DIM, "lt", shadow=True)
         y += 22
@@ -3040,6 +3052,13 @@ def _history_rows(
         task = int(r["task"])
         word, _small, col = _score_words(r)
         fl = flash if i == 0 else 0.0
+        if (
+            opens
+            and pointer
+            and x <= pointer[0] < x + w
+            and 0 <= pointer[1] - y < SIDEBAR_ROW_H - 8
+        ):
+            fl = max(fl, 0.5)
         line_col = _mix(ACCENT, TEXT, fl)
         cv.frame(
             x,
@@ -3061,8 +3080,7 @@ def _history_rows(
         duration = _result_time(r)
         cv.text(x + 14, y + 34, duration, 13, "medium", DIM, "lm")
         _result_confidence(cv, x + w - 12, y + 34, r, anchor="rm", size=13)
-        if r.get("saved_path"):
-            rects.append((x, y, w, SIDEBAR_ROW_H - 8, r))
+        rects.append((x, y, w, SIDEBAR_ROW_H - 8, r))
         y += SIDEBAR_ROW_H
     return rects
 
@@ -3231,6 +3249,8 @@ def _popup_box(cv: Canvas, a: _Anim, now: float) -> None:
         ("LABEL VIDEOS", 158, ("POPUP_LABELS", r.get("saved_path"))),
         ("CLOSE", 92, ("POPUP_CLOSE",)),
     ):
+        if key[0] != "POPUP_CLOSE" and not r.get("saved_path"):
+            continue  # not recorded: there is no file to play
         cv.frame(bx, by, bw, bh, 9, ACCENT, fill=RAISED, fill_alpha=0.92, line_alpha=0.8, glow=0.3)
         cv.text(bx + bw / 2, by + bh / 2, label, 15, "bold", TEXT, "cm", tracking=2.2)
         a.popup_buttons.append((bx, by, bw, bh, key))
@@ -3291,6 +3311,8 @@ def _gesture_hud(cv: Canvas, runner, a: _Anim, now: float, top: int) -> None:
             _flash_amount(now - a.landed_since),
             [],
             reserve=a.active_result is not None,
+            opens=_rows_open(runner),
+            pointer=getattr(runner, "pointer", None),
         )
         if a.landed:
             a.visible_landing = a.landed[-1]
@@ -3322,7 +3344,15 @@ def _classic_hud(cv: Canvas, runner, a: _Anim, now: float, top: int) -> None:
     if a.history or flying or extra:
         title = "LAST SAVED TRY" if result is not None else "READY TO RECORD"
         a.row_rects = _history_rows(
-            cv, a.history, title, top, _flash_amount(now - a.landed_since), extra, reserve=flying
+            cv,
+            a.history,
+            title,
+            top,
+            _flash_amount(now - a.landed_since),
+            extra,
+            reserve=flying,
+            opens=_rows_open(runner),
+            pointer=getattr(runner, "pointer", None),
         )
         if a.landed:
             a.visible_landing = a.landed[-1]

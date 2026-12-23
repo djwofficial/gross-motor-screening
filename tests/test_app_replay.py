@@ -233,3 +233,31 @@ def test_a_file_that_cannot_be_read_says_so(runner):
     assert any("Cannot open" in t for t in draw(runner).texts)
     press(runner, "W")
     assert runner.replay is None
+
+
+def test_an_attempt_that_was_not_recorded_opens_again_without_a_replay(runner):
+    """Before 2026-12-23 only saved rows could be clicked (Daryn: every row should open)."""
+    from app.demo import _saved_result
+
+    result = {**_saved_result(save(runner, 1), 0, 1, "L"), "saved_path": None, "recorded": False}
+    runner.saved.clear()
+    runner.presentation_results.append(result)
+    draw(runner)
+    NOW[0] += screen.BOX_SHOW_S + 1
+    texts = draw(runner).texts
+    assert "DETECTED · NOT RECORDED" in texts and "CLICK TO OPEN" in texts
+    (row,) = screen._anim(runner).row_rects
+    x, y = row[0] + 5, row[1] + 5
+    key = screen._mouse_handler(runner, clicks := [], cv2)
+    key(cv2.EVENT_LBUTTONDOWN, x, y, 0, None)
+    key(cv2.EVENT_LBUTTONUP, x, y, 0, None)
+    screen._dispatch_click(runner, clicks.pop())
+    a = screen._anim(runner)
+    assert a.popup is not None
+    NOW[0] += 2
+    texts = draw(runner).texts
+    assert "TASK 1" in texts and "Foot up for 3 s or more" in texts and "Not recorded" in texts
+    assert [b[4][0] for b in a.popup_buttons] == ["POPUP_CLOSE"]
+    runner.ctrl.state = "recording"  # the card would cover the child
+    assert "CLICK TO OPEN" not in draw(runner).texts
+    assert a.popup is None and screen._row_hit(runner, x, y) is None
