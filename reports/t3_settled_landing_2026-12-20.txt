@@ -1,0 +1,251 @@
+Task 3 (standing long jump), group B: landing measured when the feet settle, 2026-12-20
+Method at the top of scripts/experiments/t3_settled_landing.py.
+
+1. HOW THE LANDING IS MEASURED NOW  (features/clues.py; all in torso lengths of the first frame)
+  Touchdown   first frame after the flight in which an ankle or the hips is no longer lifted over the
+              line between its low points in the 0.45 s before and after.
+  jump_size   first jump. Medians over the last 0.35 s before take-off and the first 0.35 s after
+              touchdown: sideways = mid-hip x; down in the picture = mean height of both ankles; body
+              looks bigger = length neck to mid-hip. Size = hypot(sideways, 1.5 x down + 2.5 x bigger);
+              down and bigger count only when positive (the child comes closer to the camera).
+  best_jump_size  the same for every jump, largest one.
+  dx          sideways part of the first jump, with its own fixed 0.35 s windows.
+  land_squat  lowest hip height over the ankles from touchdown to 1.0 s, against standing.
+  land_move   sideways range of the hips, 0.3 to 1.2 s after touchdown.
+  land_step   highest rise of an ankle, 0.3 to 1.2 s, over its median height in the first 0.35 s.
+  So only the position (jump_size, best, dx, dy, scale_gain) stops at 0.35 s; the land_ clues already
+  look at up to 1.0 or 1.2 s.
+  Ankles missing: gaps up to 0.15 s are filled in to find the jump. Longer gaps become "unknown": in
+  the flight, no jump is found (0, -9, -9); after touchdown, the jump_size window stops there. If no
+  frame in the window has both ankles, the touchdown frame is used, and if that fails too the "down"
+  part counts as 0. The hips still give the sideways part. dx needs only the hips and does not stop.
+
+2. CHECKS WITHOUT LABELS
+  1002 of 1096 views have a jump; the others keep 0 / -9 / -9. First jump unless said.
+
+                                          views     10%     25%     50%     75%     90%
+  own sway limit, ankles (torso/s)         1000    0.13    0.20    0.45    1.03    1.99
+  standing time it comes from (s)          1002    0.30    0.37    1.10    2.07    3.17
+  settled after touchdown (s)               480    0.07    0.10    0.20    0.60    0.87
+  clip left after touchdown (s)            1002    0.23    0.53    1.53    2.42    3.10
+  now: length of the landing window (s)    1002    0.07    0.20    0.33    0.33    0.33
+
+  How the landing ended               views   share   median clip left (s)
+    at the cap                          241     24%        2.20
+    cut off                              89      9%        0.50
+    next jump                           192     19%        0.27
+    settled                             480     48%        1.97
+    cut off: 89 views, 52 attempts, 33 children
+    own sway limit over 1 torso/s (no real standstill before take-off): 256 views; standing time under 0.5 s: 295 views
+
+  Normal window under 0.35 s in 348 views: next jump or end of the clip 172, an ankle or the hips missing 176
+
+  SETTLED POSITION minus CURRENT ONE (torso lengths)
+                                          views     10%     25%     50%     75%     90%   over 0.1
+  feet, distance                            868    0.00    0.01    0.03    0.20    0.52       34%
+    ... views without glitches              798    0.00    0.01    0.03    0.19    0.51       33%
+  hips, distance (standing up counts)      1002    0.00    0.05    0.19    0.63    1.19       63%
+  jump_size, absolute change               1002    0.00    0.04    0.22    0.80    1.61       62%
+  jump_size, signed change                 1002   -0.13    0.00    0.11    0.65    1.55       62%
+  dx, absolute change                      1002    0.00    0.03    0.11    0.33    0.74       53%
+
+  WHO MOVES THE FEET AFTER LANDING  over 0.1 torso in 2 or 3 cameras of the attempt, no glitch
+  views, not cut off: 57 attempts of 42 children.
+  Step = an ankle also rises over 0.1 torso in at least half of those cameras, else slide.
+  step: 27 attempts, 23 children (attempt: torso lengths)
+    B012 (4: 0.3); B016 (2: 1.0); B021 (4: 0.2); B023 (2: 0.2)
+    B025 (1: 0.3); B040 (4: 0.2); B051 (2: 0.3); B063 (2: 0.2, 3: 0.2)
+    B068 (2: 0.3); B088 (1: 0.7); B126 (2: 1.0, 3: 1.5); B202 (1: 0.2, 5: 0.5)
+    B210 (3: 0.8); B213 (2: 0.4); B215 (2: 0.2); B229 (1: 0.2)
+    B231 (2: 0.5); B234 (1: 0.5); B238 (1: 0.3); B242 (5: 0.6)
+    B246 (2: 0.3); B278 (1: 0.4, 2: 0.1); B307 (1: 0.1)
+  slide: 30 attempts, 25 children (attempt: torso lengths)
+    B013 (5: 0.2); B014 (2: 0.5, 3: 0.2); B023 (5: 0.5); B024 (3: 0.3)
+    B025 (2: 0.3, 4: 0.7); B029 (1: 0.2); B030 (1: 0.3, 4: 0.1); B033 (4: 0.2)
+    B040 (3: 0.2); B051 (1: 0.2); B052 (1: 0.4); B059 (2: 0.3)
+    B063 (4: 0.1); B174 (1: 0.5); B196 (2: 0.2); B201 (5: 1.0)
+    B209 (4: 0.4); B210 (2: 0.5); B222 (2: 1.0); B241 (3: 0.4)
+    B258 (2: 0.2, 4: 0.3); B277 (5: 0.4); B286 (5: 0.4); B356 (3: 0.1, 4: 0.2)
+    B361 (3: 0.5)
+
+  CAMERA AGREEMENT  Spearman between two cameras of the same attempt
+                                     pairs  current  settled   change   95% range (children)
+  all views with a jump
+    jump_size        cameras 2 and 3    317    0.781    0.753   -0.028   -0.077 to +0.020
+    jump_size        cameras 1 and 2    324    0.806    0.742   -0.064   -0.119 to -0.012  *
+    jump_size        cameras 1 and 3    314    0.791    0.708   -0.083   -0.146 to -0.025  *
+    best_jump_size   cameras 2 and 3    317    0.780    0.735   -0.046   -0.102 to +0.013
+    best_jump_size   cameras 1 and 2    324    0.773    0.676   -0.097   -0.158 to -0.036  *
+    best_jump_size   cameras 1 and 3    314    0.750    0.635   -0.115   -0.190 to -0.052  *
+    dx               cameras 2 and 3    317    0.547    0.565   +0.018   -0.040 to +0.075
+    dx               cameras 1 and 2    324    0.068    0.199   +0.132   +0.054 to +0.210  *
+    dx               cameras 1 and 3    314    0.174    0.290   +0.116   +0.038 to +0.200  *
+  in no filter 1 list
+    jump_size        cameras 2 and 3    236    0.823    0.792   -0.031   -0.079 to +0.017
+    jump_size        cameras 1 and 2    223    0.856    0.799   -0.057   -0.109 to -0.006  *
+    jump_size        cameras 1 and 3    208    0.849    0.774   -0.075   -0.141 to -0.014  *
+    best_jump_size   cameras 2 and 3    236    0.820    0.774   -0.046   -0.102 to +0.014
+    best_jump_size   cameras 1 and 2    223    0.851    0.756   -0.095   -0.153 to -0.035  *
+    best_jump_size   cameras 1 and 3    208    0.855    0.735   -0.120   -0.184 to -0.063  *
+    dx               cameras 2 and 3    236    0.636    0.607   -0.029   -0.086 to +0.027
+    dx               cameras 1 and 2    223    0.034    0.204   +0.170   +0.077 to +0.271  *
+    dx               cameras 1 and 3    208    0.243    0.372   +0.129   +0.032 to +0.225  *
+  ... and settled in both cameras
+    jump_size        cameras 2 and 3     92    0.783    0.788   +0.005   -0.040 to +0.055
+    jump_size        cameras 1 and 2     90    0.847    0.830   -0.017   -0.078 to +0.040
+    jump_size        cameras 1 and 3     86    0.883    0.840   -0.043   -0.115 to +0.007
+    best_jump_size   cameras 2 and 3     92    0.835    0.837   +0.002   -0.078 to +0.085
+    best_jump_size   cameras 1 and 2     90    0.856    0.823   -0.033   -0.101 to +0.046
+    best_jump_size   cameras 1 and 3     86    0.902    0.816   -0.087   -0.180 to -0.007  *
+    dx               cameras 2 and 3     92    0.617    0.631   +0.014   -0.034 to +0.068
+    dx               cameras 1 and 2     90   -0.023    0.041   +0.064   -0.051 to +0.187
+    dx               cameras 1 and 3     86    0.163    0.235   +0.073   -0.021 to +0.164
+  ... and a real standstill first (1 s or more, sway up to 0.5 torso/s)
+    jump_size        cameras 2 and 3     50    0.895    0.891   -0.004   -0.076 to +0.118
+    jump_size        cameras 1 and 2     53    0.870    0.805   -0.065   -0.186 to +0.029
+    jump_size        cameras 1 and 3     49    0.770    0.718   -0.052   -0.175 to +0.104
+    best_jump_size   cameras 2 and 3     50    0.890    0.866   -0.024   -0.122 to +0.091
+    best_jump_size   cameras 1 and 2     53    0.846    0.806   -0.041   -0.173 to +0.053
+    best_jump_size   cameras 1 and 3     49    0.817    0.770   -0.048   -0.149 to +0.075
+    dx               cameras 2 and 3     50    0.412    0.486   +0.074   -0.072 to +0.207
+    dx               cameras 1 and 2     53    0.246    0.310   +0.064   -0.115 to +0.215
+    dx               cameras 1 and 3     49    0.400    0.379   -0.020   -0.210 to +0.225
+
+  WHERE THE CHANGE COMES FROM  median of each part of jump_size, first jump, no filter 1 view
+  camera       sideways (hips)     down in the picture     body looks bigger
+  1             +0.18 -> +0.24          +0.63 -> +0.54        +0.37 -> +0.45
+  2             +1.28 -> +1.37          +0.48 -> +0.43        +0.28 -> +0.34
+  3             +1.34 -> +1.54          +0.37 -> +0.33        +0.23 -> +0.29
+
+  LIVE  how much is kept after the landing (live/ read and run, not changed)
+  Gesture flow (live/bouts.py): an attempt ends after 1.0 s still with both feet down, so
+  about that long is kept after the landing, longer while the child still moves. Automatic
+  mode (live/segment.py): 1.5 s still and back in the ready pose. Shorter only if the child is lost
+  for 1 s, the operator stops, or after 20 s. The app scores the whole attempt, nothing is trimmed.
+  Gesture flow run on these clips: {'still open': 714, 'ended': 225, 'no start': 63}
+  (still open = the dataset clip stops first; no start = the attempt was not found)
+    kept after the first touchdown (s)      225    1.03    1.07    1.13    1.57    2.33
+    first landing settled in 85 of them; the settled 0.2 s is inside the kept part in 77; kept 1.0 s or more: 213 of 225 (shortest 0.53 s), 1.2 s or more: 99
+
+3. COMPARE
+  V1   final model data
+  V1S  settled clues replace the current ones
+  V1S+ settled clues added
+  V1 against t3_final_compare, all 50 runs: MATCH (0.00000)
+
+  TEST 1  all views, original expert labels (HEADLINE): 1096 views
+                             V1     V1S    V1S+
+  macro F1                0.567   0.552   0.566
+  kappa                   0.376   0.353   0.373
+  F1 Bad                  0.597   0.581   0.593
+  F1 Good                 0.314   0.294   0.316
+  F1 Perfect              0.789   0.782   0.789
+  Good recall             0.308   0.292   0.310
+  AUC P(Bad)              0.879   0.875   0.878
+  spec. at sens. 0.80     0.832   0.831   0.837
+  spec. at sens. 0.90     0.718   0.699   0.709
+
+  change vs V1               mean     min     max   wins   95% range (children)
+  V1S
+    macro F1              -0.015  -0.023  -0.005   0/10   -0.028 to -0.001  *
+    kappa                 -0.022  -0.032  -0.010   0/10   -0.044 to -0.001  *
+    F1 Bad                -0.017  -0.030  -0.004   0/10   -0.037 to +0.002
+    F1 Good               -0.020  -0.039  -0.009   0/10   -0.045 to +0.006
+    F1 Perfect            -0.007  -0.016  -0.000   0/10   -0.019 to +0.004
+    Good recall           -0.016  -0.040  +0.003   1/10   -0.045 to +0.012
+    AUC P(Bad)            -0.004  -0.007  -0.001   0/10   -0.011 to +0.003
+    spec. at sens. 0.80   -0.001  -0.012  +0.012   4/10   -0.033 to +0.024
+    spec. at sens. 0.90   -0.019  -0.053  +0.004   1/10   -0.077 to +0.048
+  V1S+
+    macro F1              -0.001  -0.008  +0.011   5/10   -0.009 to +0.008
+    kappa                 -0.002  -0.015  +0.013   5/10   -0.016 to +0.012
+    F1 Bad                -0.005  -0.019  +0.007   2/10   -0.018 to +0.009
+    F1 Good               +0.002  -0.016  +0.022   5/10   -0.014 to +0.018
+    F1 Perfect            +0.000  -0.006  +0.006   6/10   -0.007 to +0.008
+    Good recall           +0.002  -0.014  +0.020   6/10   -0.017 to +0.021
+    AUC P(Bad)            -0.001  -0.005  +0.002   3/10   -0.005 to +0.005
+    spec. at sens. 0.80   +0.005  -0.004  +0.014   8/10   -0.021 to +0.023
+    spec. at sens. 0.90   -0.009  -0.030  +0.007   2/10   -0.070 to +0.035
+
+  TEST 2  clean views, in no drop list: 812 views
+                             V1     V1S    V1S+
+  macro F1                0.600   0.576   0.600
+  kappa                   0.410   0.377   0.412
+  F1 Bad                  0.640   0.613   0.632
+  F1 Good                 0.354   0.316   0.357
+  F1 Perfect              0.805   0.797   0.809
+  Good recall             0.351   0.313   0.351
+  AUC P(Bad)              0.902   0.897   0.902
+  spec. at sens. 0.80     0.877   0.867   0.876
+  spec. at sens. 0.90     0.781   0.753   0.774
+
+  change vs V1               mean     min     max   wins   95% range (children)
+  V1S
+    macro F1              -0.024  -0.034  -0.017   0/10   -0.039 to -0.008  *
+    kappa                 -0.033  -0.043  -0.024   0/10   -0.057 to -0.008  *
+    F1 Bad                -0.027  -0.050  -0.012   0/10   -0.054 to -0.002  *
+    F1 Good               -0.037  -0.053  -0.031   0/10   -0.066 to -0.009  *
+    F1 Perfect            -0.008  -0.016  -0.003   0/10   -0.020 to +0.004
+    Good recall           -0.038  -0.062  -0.019   0/10   -0.070 to -0.006  *
+    AUC P(Bad)            -0.005  -0.009  -0.002   0/10   -0.014 to +0.002
+    spec. at sens. 0.80   -0.010  -0.029  +0.013   1/10   -0.051 to +0.021
+    spec. at sens. 0.90   -0.028  -0.072  -0.003   0/10   -0.105 to +0.086
+  V1S+
+    macro F1              +0.000  -0.009  +0.009   3/10   -0.010 to +0.011
+    kappa                 +0.002  -0.014  +0.015   6/10   -0.014 to +0.019
+    F1 Bad                -0.007  -0.027  +0.010   2/10   -0.026 to +0.012
+    F1 Good               +0.003  -0.018  +0.018   7/10   -0.016 to +0.023
+    F1 Perfect            +0.004  -0.004  +0.011   7/10   -0.004 to +0.012
+    Good recall           -0.000  -0.022  +0.019   5/10   -0.023 to +0.022
+    AUC P(Bad)            -0.001  -0.008  +0.003   4/10   -0.007 to +0.004
+    spec. at sens. 0.80   -0.000  -0.009  +0.011   5/10   -0.034 to +0.025
+    spec. at sens. 0.90   -0.006  -0.028  +0.032   3/10   -0.067 to +0.067
+
+  JUMP SIZE ALONE  AUC, Good vs Perfect (0.5 = no information)
+                           views  current  settled   change   95% range (children)
+  test 1, all views
+    jump_size                917    0.666    0.668   +0.002   -0.025 to +0.030
+    best_jump_size           917    0.642    0.650   +0.008   -0.024 to +0.041
+    dx                       917    0.591    0.592   +0.000   -0.018 to +0.015
+  test 2, clean views
+    jump_size                687    0.674    0.662   -0.012   -0.044 to +0.021
+    best_jump_size           687    0.642    0.639   -0.004   -0.044 to +0.040
+    dx                       687    0.586    0.580   -0.006   -0.029 to +0.012
+  clean views with a jump
+    jump_size                678    0.682    0.670   -0.012   -0.045 to +0.021
+    best_jump_size           678    0.650    0.646   -0.004   -0.045 to +0.041
+    dx                       678    0.593    0.586   -0.006   -0.029 to +0.013
+
+  FEET-OUT BAD VIEWS  12 views (5 children), share of the 50 runs that call them Bad
+                    reason    in training       V1    V1S   V1S+   jump_size now / settled
+  B054_GMS_3_3_1    outframe  yes             100%   100%   100%       0.00 / 0.00
+  B054_GMS_3_3_3    outframe  yes             100%   100%   100%       0.00 / 0.00
+  B054_GMS_3_4_1    outframe  yes             100%   100%   100%       0.00 / 0.00
+  B054_GMS_3_4_3    outframe  yes             100%   100%   100%       0.00 / 0.00
+  B113_GMS_3_1_1    both      no (lifted)     100%   100%   100%       0.00 / 0.00
+  B113_GMS_3_3_2    both      no (lifted)     100%   100%   100%       0.00 / 0.00
+  B113_GMS_3_4_1    both      no (lifted)     100%   100%   100%       0.00 / 0.00
+  B174_GMS_3_2_3    outframe  yes             100%   100%   100%       0.00 / 0.00
+  B196_GMS_3_2_2    outframe  yes              16%    20%    18%       0.38 / 0.42
+  B196_GMS_3_4_2    outframe  yes             100%   100%   100%       0.00 / 0.00
+  B214_GMS_3_2_3    both      no (lifted)     100%   100%   100%       0.00 / 0.00
+  B214_GMS_3_4_3    both      no (lifted)       0%     0%     0%       1.33 / 1.74
+  all                                          85%    85%    85%
+  * = the 95% range does not include 0
+
+IN PLAIN WORDS (written by hand from the tables above)
+- Keep the fixed 0.35 s window. Replacing it (V1S) is worse: macro F1 -0.015 (-0.028 to -0.001), 0 of 10
+  repeats better; clean views -0.024. Adding the settled clues (V1S+) changes nothing: -0.001.
+- The label-free check says the same: for the same attempt, two cameras agree less on the settled jump
+  size (cameras 2 and 3: 0.781 -> 0.753; 1 and 2: 0.806 -> 0.742; 1 and 3: 0.791 -> 0.708). Only dx
+  agrees more when camera 1 is involved, from a very low level (0.07 -> 0.20, 0.17 -> 0.29).
+- Likely reason (not tested): the later point also holds what happens after the jump. The sideways part
+  and the body length in the picture both keep growing (standing up, stepping on), in every camera.
+- "Settled" is hard to define here: only 48% of the jumps settle within 1.0 s, 24% reach the cap, 19% jump
+  again first, 9% are cut off. In 295 views there is under 0.5 s of standing before take-off, and in 256
+  the own sway limit is over 1 torso/s, so "settled" is then reached almost at once.
+- Steps and slides are already seen by land_move and land_step, which look up to 1.2 s.
+- Feet-out Bad views: no change. 10 of 12 are always called Bad because no jump is found in them, so the
+  landing window plays no part. The two with a jump stay mostly missed.
+- Live: enough time for the current clues. For a settled point with a 1.0 s cap (1.2 s needed) it would be
+  short in more than half of the attempts that ended inside the clip.

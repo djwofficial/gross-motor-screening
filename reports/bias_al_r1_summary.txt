@@ -1,0 +1,26 @@
+Filter 2, child-level label bias in task 3: round 1. No data was removed or changed.
+
+LABELS SO FAR  29 attempts: remove 6 keep 23 unsure 0
+
+LEAVE ONE CHILD OUT  (29 labels, 20 children)
+  removes in the top 6: 2 of 6 (picking at random: 1.2)
+  right at P >= 0.5: 22 of 29 (always saying keep: 23); removes found 1 of 6
+  features, strongest first (weight per standard deviation; + = more likely remove):
+    +1.09  gap_same    it lies further that way than the child's other attempts with the same label
+    +0.45  consistency the child's other attempts have the same label
+    -0.30  gap_next    it also passes the child's attempts with the neighbouring label
+    -0.23  misfit      the jump is unusual for its label, toward the neighbouring label
+
+HONEST TEST  my new verdicts against the model made before I gave them
+  none yet: round 1 has no answers
+
+ALL 366 ATTEMPTS                        total   Bad / Good / Perfect
+  all                                   366   60 / 71 / 235
+  removes I confirmed                     6   1 / 2 / 3
+  not reviewed, P > 0.5                  10   1 / 8 / 1
+  together                               16   2 / 10 / 4   = 4.4% of 366
+  no P: 16 attempts of children with one attempt, 10 without a usable jump size
+  P is a rough guess: round 0 came from a suspect list, not from a random sample.
+
+NEXT  review reports/bias_al_r1_review.html; open the key and prediction files only
+  after that, they hold the expert labels and P.

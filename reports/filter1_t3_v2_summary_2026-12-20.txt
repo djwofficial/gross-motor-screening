@@ -1,0 +1,90 @@
+Filter 1 of task 3, v2 compared with v1. A list only, nothing was removed or changed.
+  v1: P(any) >= 0.4; ankles with score >= 0.3 in the whole clip
+  v2: P(any) >= 0.6; ankles with score > 0.1 from 0.5 s before takeoff to 0.5 s after landing;
+      a partial glitch whose bad frames are all outside that window is kept
+
+  VIEWS DROPPED           v1 |   c1   c2   c3  Bad Good Perf   ||    v2 |   c1   c2   c3  Bad Good Perf
+  glitch only             82 |   25   19   38   31    8   43   ||    87 |   31   22   34   34   11   42
+  outframe only          202 |   84   61   57   18   37  147   ||   135 |   54   35   46    7   24  104
+  both                    27 |   11    8    8    9    5   13   ||    12 |    3    4    5    5    1    6
+  glitch (all)           109 |   36   27   46   40   13   56   ||    99 |   34   26   39   39   12   48
+  outframe (all)         229 |   95   69   65   27   42  160   ||   147 |   57   39   51   12   25  110
+  DROPPED                311 |  120   88  103   58   50  203   ||   234 |   88   61   85   46   36  152
+  all measured views    1096 |  366  364  366  179  212  705   ||  1096 |  366  364  366  179  212  705
+  v1 dropped share 28%: Bad 32%, Good 24%, Perfect 29%
+  v2 dropped share 21%: Bad 26%, Good 17%, Perfect 22%
+  glitch by the model alone: v1 44, v2 34; by your verdict: v1 65, v2 65
+  dropped in both 212, only in v1 99, only in v2 22
+
+ATTEMPTS that lose         v1 (Bad / Good / Perfect)    v2 (Bad / Good / Perfect)
+  0 views               173 (30 / 38 / 105)          204 (38 / 39 / 127)
+  1 views               105 (13 / 18 / 74)           108 (7 / 28 / 73)
+  2 views                58 (6 / 13 / 39)             36 (6 / 4 / 26)
+  3 views                30 (11 / 2 / 17)             18 (9 / 0 / 9)
+  v1: attempts with no view left, counting the two files under 30 frames: 30; children with no view left: 3 (B052, B207, B236)
+  v2: attempts with no view left, counting the two files under 30 frames: 18; children with no view left: 1 (B207)
+
+YOUR FINE OR MINOR VIEWS dropped as outframe: v1 34, of these still dropped in v2 9; new in v2 2
+  B011_GMS_3_4_1 (fine): ankles in 67% of the window 1.00-2.37 s
+  B011_GMS_3_4_2 (fine): ankles in 61% of the window 1.17-2.33 s
+  B013_GMS_3_6_2 (fine): ankles in 38% of the window 0.00-1.83 s (no jump found, whole clip)
+  B015_GMS_3_4_2 (fine, new in v2): ankles in 61% of the window 3.23-4.47 s
+  B016_GMS_3_1_2 (fine, new in v2): ankles in 49% of the window 7.70-8.83 s
+  B020_GMS_3_4_3 (fine): ankles in 46% of the window 0.00-3.37 s (no jump found, whole clip)
+  B024_GMS_3_4_1 (fine): ankles in 62% of the window 1.30-2.60 s
+  B024_GMS_3_5_1 (fine): ankles in 65% of the window 1.67-3.07 s
+  B202_GMS_3_3_3 (minor): ankles in 0% of the window 0.00-4.00 s (no jump found, whole clip)
+  B286_GMS_3_5_1 (minor): ankles in 59% of the window 0.67-1.93 s
+  B317_GMS_3_2_3 (minor): ankles in 61% of the window 0.23-1.40 s
+
+PARTIAL OUTSIDE JUMP: 54 views could be saved (18 p-* verdicts, 36 by the model); saved from the glitch reason: 2
+  B019_GMS_3_4_3 (model): window 1.97-3.30 s; KEPT
+  B064_GMS_3_2_3 (model): window 2.20-3.63 s; KEPT
+  p-* verdicts where the masks find nothing, so your verdict stands: 0
+  why so few: the pose mask alone touches the window in 968 of all 1096 views (88%)
+  other reading, only the mask of the glitch's own type: 3 saved: B056_GMS_3_2_3 (model), B113_GMS_3_2_3 (p-end), B375_GMS_3_1_2 (model)
+  your p-* verdicts one by one (bad frames in the window: person mask / pose mask):
+    B013_GMS_3_6_3 p-end [pose]: none / yes -> both
+    B025_GMS_3_4_1 p-mid [person]: yes / yes -> glitch
+    B031_GMS_3_2_2 p-mid [person]: yes / yes -> glitch
+    B063_GMS_3_1_1 p-start [person]: yes / yes -> glitch
+    B113_GMS_3_2_2 p-end [person]: yes / yes -> glitch
+    B113_GMS_3_2_3 p-end [person]: outside / yes -> glitch
+    B113_GMS_3_3_3 p-start [person]: yes / yes -> glitch
+    B113_GMS_3_4_3 p-mid [person]: yes / yes -> glitch
+    B196_GMS_3_1_1 p-end [unspecified]: yes / yes -> glitch
+    B211_GMS_3_2_1 p-end [pose]: none / yes -> both
+    B211_GMS_3_2_2 p-end [pose]: yes / yes -> both
+    B211_GMS_3_2_3 p-end [pose]: yes / yes -> glitch
+    B214_GMS_3_2_3 p-start [person]: yes / yes -> both
+    B236_GMS_3_1_3 p-end [person]: none / yes -> glitch
+    B244_GMS_3_2_3 p-start [person]: yes / outside -> glitch
+    B248_GMS_3_2_3 p-end [pose]: outside / yes -> glitch
+    B317_GMS_3_1_1 p-start [unspecified]: yes / yes -> glitch
+    B374_GMS_3_1_3 p-end [pose]: yes / yes -> glitch
+
+ATTEMPTS THAT LOSE ALL 3 VIEWS in v2 (18), reason cam 1 / 2 / 3
+  B011_GMS_3_5: outframe / outframe / outframe
+  B011_GMS_3_6: outframe / outframe / outframe
+  B011_GMS_3_7: outframe / outframe / outframe
+  B015_GMS_3_1: glitch / outframe / glitch
+  B015_GMS_3_4: glitch / outframe / glitch
+  B026_GMS_3_3: outframe / glitch / outframe
+  B111_GMS_3_2: glitch / glitch / glitch
+  B113_GMS_3_1: both / glitch / glitch
+  B113_GMS_3_3: glitch / both / glitch
+  B113_GMS_3_4: both / glitch / glitch
+  B207_GMS_3_1: glitch / glitch / both
+  B211_GMS_3_2: both / both / glitch
+  B214_GMS_3_1: glitch / glitch / glitch
+  B214_GMS_3_2: glitch / glitch / both
+  B214_GMS_3_3: glitch / glitch / glitch
+  B214_GMS_3_4: glitch / glitch / both
+  B241_GMS_3_2: outframe / outframe / outframe
+  B244_GMS_3_2: glitch / glitch / glitch
+
+DETAILS
+  views with no jump found (whole clip used): 94, 39 of them outframe
+  views with 2+ jumps: 315; a window over all jumps instead of the first would give 150 outframe views instead of 147
+  window cut by the start or end of the clip is used as far as it goes
+  under 30 frames, not measured, not in the list: B159_GMS_3_1_2, B159_GMS_3_3_2

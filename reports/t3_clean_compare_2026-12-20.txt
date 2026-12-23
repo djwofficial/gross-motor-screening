@@ -1,0 +1,154 @@
+Task 3: does training without the confirmed label errors help? Group B only.
+No model, clue, app code or data was changed.
+
+NOTE  Both remove lists were made by looking at all of group B, test children included. So the
+  cleaned runs may look slightly better than they really are, and test sets (ii) and (iii) leave
+  out attempts a model is likely to get 'wrong', which lifts every run, R0 too.
+
+REMOVED FROM TRAINING  F2 8 attempts (24 views), F3 10 (30), both 17 (51 of 1096 views;
+  Bad / Good / Perfect 0 / 24 / 27). 'unsure' stays in.
+  10 x GroupKFold(5) by child, same splits for every run; R0 reproduces M0 of t3_filter_compare exactly.
+  Tables: mean +- spread (sd) over the repeats; counts are views per repeat.
+
+(i) ORIGINAL: all views, original labels, removed attempts included
+  1096 views, Bad / Good / Perfect 179 / 212 / 705
+  run                    macro-F1           kappa       Bad sens.     specificity     Good recall  Perfect recall       Good->Bad       Bad->Good
+  R0               0.556 +- 0.015  0.529 +- 0.013  0.684 +- 0.026  0.881 +- 0.006  0.285 +- 0.031  0.757 +- 0.008     47.2 +- 4.4     31.0 +- 3.9
+  R2               0.553 +- 0.012  0.534 +- 0.016  0.684 +- 0.026  0.881 +- 0.005  0.273 +- 0.022  0.760 +- 0.010     48.3 +- 4.8     32.1 +- 3.8
+  R3               0.561 +- 0.013  0.522 +- 0.019  0.689 +- 0.029  0.878 +- 0.005  0.302 +- 0.027  0.752 +- 0.010     47.8 +- 4.5     27.8 +- 5.3
+  R23              0.558 +- 0.009  0.529 +- 0.017  0.698 +- 0.024  0.877 +- 0.005  0.287 +- 0.022  0.753 +- 0.011     48.3 +- 4.3     28.7 +- 3.0
+  R0 other seed    0.559 +- 0.016  0.533 +- 0.015  0.684 +- 0.026  0.881 +- 0.006  0.291 +- 0.027  0.758 +- 0.011     47.8 +- 4.6     31.5 +- 4.9
+  against R0, paired over 50 folds: won / lost, mean difference [95% range]
+    R2             macro-F1        25 / 25   -0.003 [-0.020, +0.015] noise
+    R2             kappa           27 / 23   +0.004 [-0.018, +0.027] noise
+    R2             Bad sens.       18 / 17   +0.003 [-0.040, +0.046] noise
+    R2             specificity     19 / 18   -0.000 [-0.009, +0.008] noise
+    R2             Good recall     15 / 27   -0.015 [-0.072, +0.041] noise
+    R2             Perfect recall  24 / 22   +0.003 [-0.017, +0.022] noise
+    R3             macro-F1        31 / 19   +0.004 [-0.017, +0.026] noise
+    R3             kappa           20 / 30   -0.007 [-0.029, +0.016] noise
+    R3             Bad sens.       19 / 11   +0.006 [-0.031, +0.044] noise
+    R3             specificity     13 / 25   -0.003 [-0.012, +0.006] noise
+    R3             Good recall     29 / 11   +0.016 [-0.037, +0.069] noise
+    R3             Perfect recall  20 / 21   -0.004 [-0.028, +0.019] noise
+    R23            macro-F1        27 / 23   +0.002 [-0.020, +0.024] noise
+    R23            kappa           25 / 25   -0.001 [-0.024, +0.022] noise
+    R23            Bad sens.       24 / 7    +0.013 [-0.025, +0.050] noise
+    R23            specificity     14 / 27   -0.004 [-0.013, +0.005] noise
+    R23            Good recall     24 / 21   -0.000 [-0.062, +0.062] noise
+    R23            Perfect recall  22 / 21   -0.003 [-0.027, +0.021] noise
+    R0 other seed  macro-F1        29 / 21   +0.003 [-0.016, +0.021] noise
+    R0 other seed  kappa           28 / 22   +0.005 [-0.015, +0.024] noise
+    R0 other seed  Bad sens.       13 / 13   +0.000 [-0.036, +0.037] noise
+    R0 other seed  specificity     17 / 20   +0.000 [-0.009, +0.010] noise
+    R0 other seed  Good recall     23 / 17   +0.006 [-0.039, +0.050] noise
+    R0 other seed  Perfect recall  27 / 16   +0.002 [-0.021, +0.025] noise
+
+(ii) CLEANED: without the removed attempts
+  1045 views, Bad / Good / Perfect 179 / 188 / 678
+  run                    macro-F1           kappa       Bad sens.     specificity     Good recall  Perfect recall       Good->Bad       Bad->Good
+  R0               0.573 +- 0.015  0.542 +- 0.015  0.684 +- 0.026  0.893 +- 0.005  0.311 +- 0.033  0.768 +- 0.008     33.8 +- 3.7     31.0 +- 3.9
+  R2               0.571 +- 0.012  0.547 +- 0.017  0.684 +- 0.026  0.893 +- 0.006  0.298 +- 0.025  0.771 +- 0.010     34.6 +- 5.1     32.1 +- 3.8
+  R3               0.577 +- 0.014  0.535 +- 0.020  0.689 +- 0.029  0.890 +- 0.005  0.327 +- 0.030  0.762 +- 0.010     34.2 +- 4.4     27.8 +- 5.3
+  R23              0.576 +- 0.009  0.542 +- 0.017  0.698 +- 0.024  0.889 +- 0.005  0.314 +- 0.025  0.763 +- 0.011     34.7 +- 3.9     28.7 +- 3.0
+  R0 other seed    0.577 +- 0.016  0.546 +- 0.015  0.684 +- 0.026  0.893 +- 0.005  0.320 +- 0.030  0.769 +- 0.012     33.8 +- 4.2     31.5 +- 4.9
+  against R0, paired over 50 folds: won / lost, mean difference [95% range]
+    R2             macro-F1        24 / 26   -0.002 [-0.020, +0.016] noise
+    R2             kappa           29 / 21   +0.005 [-0.018, +0.028] noise
+    R2             Bad sens.       18 / 17   +0.003 [-0.040, +0.046] noise
+    R2             specificity     18 / 19   +0.000 [-0.008, +0.008] noise
+    R2             Good recall     15 / 25   -0.014 [-0.074, +0.046] noise
+    R2             Perfect recall  25 / 21   +0.003 [-0.018, +0.023] noise
+    R3             macro-F1        32 / 18   +0.004 [-0.017, +0.026] noise
+    R3             kappa           21 / 29   -0.007 [-0.031, +0.017] noise
+    R3             Bad sens.       19 / 11   +0.006 [-0.031, +0.044] noise
+    R3             specificity     13 / 23   -0.003 [-0.012, +0.006] noise
+    R3             Good recall     30 / 11   +0.016 [-0.040, +0.071] noise
+    R3             Perfect recall  21 / 23   -0.005 [-0.029, +0.019] noise
+    R23            macro-F1        25 / 25   +0.002 [-0.019, +0.023] noise
+    R23            kappa           24 / 25   -0.000 [-0.025, +0.024] noise
+    R23            Bad sens.       24 / 7    +0.013 [-0.025, +0.050] noise
+    R23            specificity     11 / 24   -0.003 [-0.012, +0.005] noise
+    R23            Good recall     23 / 21   +0.002 [-0.059, +0.064] noise
+    R23            Perfect recall  22 / 21   -0.004 [-0.029, +0.020] noise
+    R0 other seed  macro-F1        30 / 20   +0.004 [-0.014, +0.022] noise
+    R0 other seed  kappa           28 / 22   +0.005 [-0.017, +0.026] noise
+    R0 other seed  Bad sens.       13 / 13   +0.000 [-0.036, +0.037] noise
+    R0 other seed  specificity     16 / 16   +0.001 [-0.008, +0.009] noise
+    R0 other seed  Good recall     21 / 13   +0.009 [-0.036, +0.053] noise
+    R0 other seed  Perfect recall  27 / 18   +0.002 [-0.022, +0.025] noise
+
+(iii) CLEAN + CLEANED: (ii) without the filter 1 v2 list
+  820 views, Bad / Good / Perfect 133 / 158 / 529
+  run                    macro-F1           kappa       Bad sens.     specificity     Good recall  Perfect recall       Good->Bad       Bad->Good
+  R0               0.585 +- 0.019  0.568 +- 0.017  0.699 +- 0.039  0.909 +- 0.006  0.318 +- 0.037  0.774 +- 0.011     25.7 +- 3.5     24.0 +- 4.0
+  R2               0.582 +- 0.015  0.573 +- 0.020  0.702 +- 0.039  0.910 +- 0.007  0.303 +- 0.034  0.779 +- 0.010     26.4 +- 5.1     23.8 +- 4.1
+  R3               0.590 +- 0.015  0.560 +- 0.024  0.699 +- 0.039  0.907 +- 0.005  0.343 +- 0.033  0.769 +- 0.011     25.5 +- 4.0     22.2 +- 4.5
+  R23              0.586 +- 0.011  0.564 +- 0.022  0.705 +- 0.034  0.906 +- 0.004  0.325 +- 0.028  0.770 +- 0.013     26.2 +- 3.3     22.7 +- 3.7
+  R0 other seed    0.590 +- 0.019  0.573 +- 0.018  0.704 +- 0.042  0.911 +- 0.006  0.328 +- 0.029  0.776 +- 0.012     25.4 +- 3.6     23.5 +- 5.1
+  against R0, paired over 50 folds: won / lost, mean difference [95% range]
+    R2             macro-F1        23 / 27   -0.002 [-0.024, +0.020] noise
+    R2             kappa           27 / 23   +0.005 [-0.019, +0.029] noise
+    R2             Bad sens.       15 / 12   +0.005 [-0.040, +0.049] noise
+    R2             specificity     19 / 15   +0.001 [-0.009, +0.012] noise
+    R2             Good recall     15 / 24   -0.018 [-0.087, +0.052] noise
+    R2             Perfect recall  26 / 19   +0.003 [-0.019, +0.025] noise
+    R3             macro-F1        30 / 18   +0.005 [-0.021, +0.031] noise
+    R3             kappa           20 / 28   -0.008 [-0.039, +0.023] noise
+    R3             Bad sens.       15 / 12   +0.001 [-0.044, +0.045] noise
+    R3             specificity     14 / 21   -0.002 [-0.013, +0.009] noise
+    R3             Good recall     31 / 10   +0.025 [-0.036, +0.086] noise
+    R3             Perfect recall  18 / 24   -0.006 [-0.030, +0.019] noise
+    R23            macro-F1        28 / 21   +0.001 [-0.025, +0.027] noise
+    R23            kappa           24 / 25   -0.004 [-0.034, +0.026] noise
+    R23            Bad sens.       15 / 10   +0.004 [-0.036, +0.045] noise
+    R23            specificity     13 / 23   -0.003 [-0.014, +0.008] noise
+    R23            Good recall     23 / 19   +0.005 [-0.070, +0.080] noise
+    R23            Perfect recall  19 / 20   -0.003 [-0.032, +0.025] noise
+    R0 other seed  macro-F1        32 / 18   +0.006 [-0.015, +0.027] noise
+    R0 other seed  kappa           29 / 21   +0.006 [-0.016, +0.028] noise
+    R0 other seed  Bad sens.       12 / 7    +0.006 [-0.029, +0.041] noise
+    R0 other seed  specificity     15 / 15   +0.001 [-0.009, +0.012] noise
+    R0 other seed  Good recall     20 / 12   +0.010 [-0.042, +0.063] noise
+    R0 other seed  Perfect recall  25 / 18   +0.002 [-0.024, +0.027] noise
+
+OUTSIDE THE NOISE: nothing, in any run or test set
+  (72 comparisons: a few could cross by chance)
+
+THE 17 REMOVED ATTEMPTS IN THE TEST FOLDS (51 views, per repeat)
+  run              called Bad    Good  Perfect   = expert label   = label my review points to
+  R0                     16.4    13.1     21.5             15.1                          29.4
+  R2                     16.6    12.7     21.7             15.0                          30.4
+  R3                     17.1    12.6     21.3             15.9                          29.3
+  R23                    17.2    11.6     22.2             15.4                          30.1
+  R0 other seed          16.6    12.8     21.6             14.6                          30.1
+  Label the review points to: F3 (one foot first) Bad; F2 only: Good instead of Perfect, Perfect
+  instead of Good.
+
+  Per attempt: share of its views called Bad / Good / Perfect (%), mean over the repeats
+  attempt        list   views  expert   review   R0             R2             R3             R23            R0 other seed  
+  B221_GMS_3_1   F2     3      Good     Perfect  0 / 10 / 90    0 / 10 / 90    0 / 13 / 87    0 / 7 / 93     0 / 10 / 90    
+  B242_GMS_3_2   F2     3      Good     Perfect  0 / 30 / 70    0 / 23 / 77    0 / 40 / 60    0 / 23 / 77    0 / 20 / 80    
+  B011_GMS_3_10  F2     3      Perfect  Good     0 / 10 / 90    0 / 20 / 80    7 / 7 / 87     0 / 20 / 80    0 / 3 / 97     
+  B197_GMS_3_2   F2     3      Perfect  Good     10 / 90 / 0    3 / 97 / 0     13 / 87 / 0    20 / 80 / 0    0 / 100 / 0    
+  B197_GMS_3_4   F2     3      Perfect  Good     0 / 100 / 0    0 / 100 / 0    0 / 100 / 0    0 / 100 / 0    0 / 100 / 0    
+  B201_GMS_3_4   F2     3      Perfect  Good     0 / 3 / 97     0 / 0 / 100    0 / 3 / 97     0 / 3 / 97     0 / 0 / 100    
+  B230_GMS_3_3   F2     3      Perfect  Good     0 / 80 / 20    0 / 80 / 20    0 / 83 / 17    0 / 77 / 23    0 / 77 / 23    
+  B231_GMS_3_3   F2+F3  3      Perfect  Bad      67 / 0 / 33    67 / 0 / 33    67 / 0 / 33    67 / 3 / 30    67 / 0 / 33    
+  B013_GMS_3_1   F3     3      Good     Bad      67 / 0 / 33    67 / 0 / 33    67 / 3 / 30    67 / 0 / 33    67 / 0 / 33    
+  B213_GMS_3_1   F3     3      Good     Bad      67 / 0 / 33    67 / 0 / 33    67 / 0 / 33    67 / 0 / 33    67 / 0 / 33    
+  B213_GMS_3_2   F3     3      Good     Bad      77 / 20 / 3    87 / 13 / 0    80 / 17 / 3    90 / 7 / 3     87 / 10 / 3    
+  B213_GMS_3_4   F3     3      Good     Bad      67 / 0 / 33    67 / 0 / 33    67 / 0 / 33    67 / 0 / 33    67 / 0 / 33    
+  B213_GMS_3_5   F3     3      Good     Bad      100 / 0 / 0    100 / 0 / 0    100 / 0 / 0    100 / 0 / 0    100 / 0 / 0    
+  B376_GMS_3_3   F3     3      Good     Bad      70 / 10 / 20   70 / 13 / 17   73 / 10 / 17   63 / 23 / 13   80 / 10 / 10   
+  B029_GMS_3_3   F3     3      Perfect  Bad      0 / 50 / 50    0 / 43 / 57    0 / 53 / 47    0 / 40 / 60    0 / 53 / 47    
+  B227_GMS_3_5   F3     3      Perfect  Bad      23 / 33 / 43   27 / 23 / 50   30 / 3 / 67    33 / 3 / 63    20 / 43 / 37   
+  B241_GMS_3_3   F3     3      Perfect  Bad      0 / 0 / 100    0 / 0 / 100    0 / 0 / 100    0 / 0 / 100    0 / 0 / 100    
+
+CONCLUSION
+  - No run is better or worse than R0 on any measure or test set; another seed of R0 moves the
+    scores about as much. Leaving out 17 of 366 attempts is not shown to help or to hurt.
+  - On the removed attempts R0 already gives the label my review points to more often (29.4 of 51 views)
+    than the expert label (15.1). That supports the review, but only partly: F2 attempts were picked
+    with the same jump-size clues the forest uses.
+  - (ii) and (iii) score higher than (i) for R0 too: that is the easier test set, not a better model.
