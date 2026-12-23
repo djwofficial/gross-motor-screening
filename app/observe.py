@@ -25,9 +25,11 @@ look at stick figures made from three cameras, and the same movement measured in
 single answers often disagreed. Against the team's own answers alone the shares are lower (a NO of 2.5
 was Theresia's answer in only 10 of 16 clips); key_rules.py prints both. The three arm questions of the jump (3.1b, 3.2, 3.5) are one row, 3.swing: do both arms
 swing, in any direction (Daryn, 2026-12-21). A NO of 3.3 is rare and was too often wrong to be called
-sure. A NO of 3.7 is mostly right on group B (59 of 76), but on testing day it came for 38 of 41 jumps: there the
-children stood about 1.4 times as far from the camera for their size, and from further away the same jump looks
-shorter. So it stays unsure until somebody measures a few jumps in front of the webcam. 1.3 (standing foot moved) is left out: Daryn took it off the card (2026-12-22); its measure is still in
+sure. A NO of 3.7 is mostly right on group B (63 of 83), but on testing day it still came
+for 34 of 41 jumps: there the children stood about 1.4 times as far from the camera for their size, and from
+further away the same jump looks shorter. features.distance corrects a part of that. Nobody has measured
+a jump in front of our webcam yet, so a NO stays unsure.
+1.3 (standing foot moved) is left out: Daryn took it off the card (2026-12-22); its measure is still in
 app.one_leg.foot_moved.
 """
 

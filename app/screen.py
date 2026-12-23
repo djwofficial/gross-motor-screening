@@ -2798,22 +2798,22 @@ def _stat_rows_h(stats: list[_Stat]) -> int:
     return len(stats) * _stat_row_h(stats) + (STAT_NOTE_H if _unsure(stats) else 0)
 
 
-def _switch_size(row_h: int) -> tuple[int, int]:
-    """Width and height of one side of the YES / NO switch in a row of this height."""
+def _answer_size(row_h: int) -> tuple[int, int]:
+    """Width and height of the YES or NO in a row of this height."""
     h = min(28, (row_h - 6) // 2 * 2)
     return 2 * h, h
 
 
 def _stat_text_size(stats: list[_Stat], w: float) -> int:
-    """The biggest text at which every question fits beside its number and its switch, in rows for
+    """The biggest text at which every question fits beside its number and its answer, in rows for
     a text column of width w (the replay card is narrower than the result card)."""
     row_h = _stat_row_h(stats)
-    switch = 2 * _switch_size(row_h)[0] + 24
+    answer = _answer_size(row_h)[0] + 24
     size = min(20, (row_h + 5) // 2)
     while size > 12 and any(
         measure(s.label, size, "semibold")
         + (measure(s.text(), size, "semibold") + 14 if s.number else 0)
-        + (switch if s.answer is not None else 0)
+        + (answer if s.answer is not None else 0)
         > w
         for s in stats
     ):
@@ -2821,24 +2821,18 @@ def _stat_text_size(stats: list[_Stat], w: float) -> int:
     return size
 
 
-def _switch(cv: Canvas, stat: _Stat, x, mid, row_h: int, alpha: float) -> None:
-    """YES | NO with the answered side lit: filled when the app is sure, else an outline with a "?".
-    It shows the answer, a click does not change it. Cyan and white, never green or red: a YES is
-    good for one question and not for another."""
-    w, h = _switch_size(row_h)
-    y, size = mid - h // 2, (h + 6) // 2
-    cv.rrect(x - 2, y - 1, 2 * w + 4, h + 2, 7, fill=RAISED, alpha=alpha)
-    for side, word in enumerate(("YES", "NO")):
-        sx, cx = x + side * w, x + side * w + w / 2
-        if stat.answer != (word == "YES"):  # not the answer, so not recorded as a text on screen
-            cv.text(cx, mid, word, size, "medium", FAINT, "cm", 0.6 * alpha, record=False)
-        elif stat.sure:
-            fill = ACCENT if stat.answer else TEXT
-            cv.rrect(sx, y + 1, w, h - 2, 5, fill=fill, alpha=alpha)
-            cv.text(cx, mid, word, size, "bold", BG, "cm", alpha)
-        else:
-            cv.rrect(sx, y + 1, w, h - 2, 5, border=DIM, border_alpha=alpha)
-            cv.text(cx, mid, word + " ?", size, "bold", DIM, "cm", alpha)
+def _answer(cv: Canvas, stat: _Stat, x, mid, row_h: int, alpha: float) -> None:
+    """The answer of a row alone, YES or NO (Daryn, 2026-12-23): filled when the app is sure, else an
+    outline with a "?". Cyan and white, never green or red: a YES is good for one question and not
+    for another."""
+    w, h = _answer_size(row_h)
+    y, size, word = mid - h // 2, (h + 6) // 2, "YES" if stat.answer else "NO"
+    if stat.sure:
+        cv.rrect(x, y + 1, w, h - 2, 5, fill=ACCENT if stat.answer else TEXT, alpha=alpha)
+        cv.text(x + w / 2, mid, word, size, "bold", BG, "cm", alpha)
+    else:
+        cv.rrect(x, y + 1, w, h - 2, 5, border=DIM, border_alpha=alpha)
+        cv.text(x + w / 2, mid, word + " ?", size, "bold", DIM, "cm", alpha)
 
 
 def _stat_rows(cv: Canvas, stats: list[_Stat], x, y, w, alpha: float, since: float) -> None:
@@ -2847,7 +2841,7 @@ def _stat_rows(cv: Canvas, stats: list[_Stat], x, y, w, alpha: float, since: flo
     x, y, w = int(round(x)), int(round(y)), int(round(w))
     row_h, size = _stat_row_h(stats), _stat_text_size(stats, w)
     left, right = x - STAT_SIDE, x + w + STAT_SIDE
-    switch_x = right - 2 * _switch_size(row_h)[0] - 6
+    answer_x = right - _answer_size(row_h)[0] - 6
     ground = _rr_mask(right - left + 8, _stat_rows_h(stats) + 4, 8)  # nothing shines through
     shown = _ease_out(_seg(since, 0.0, 0.2))
     cv.paint_panel(left - 4, y - 4, ground, SURFACE, 0.97 * alpha * shown, 10)
@@ -2866,8 +2860,8 @@ def _stat_rows(cv: Canvas, stats: list[_Stat], x, y, w, alpha: float, since: flo
             continue
         if stat.answer is not None:
             if stat.number:
-                cv.text(switch_x - 14, mid, stat.text(), size, "medium", DIM, "rm", value)
-            _switch(cv, stat, switch_x, mid, row_h, value)
+                cv.text(answer_x - 14, mid, stat.text(), size, "medium", DIM, "rm", value)
+            _answer(cv, stat, answer_x, mid, row_h, value)
         elif stat.number and stat.value is not None:
             cv.text(x + w, mid, stat.text(), size, "semibold", TEXT, "rm", value)
         else:

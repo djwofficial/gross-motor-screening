@@ -42,7 +42,7 @@ from app import hop, landing, stops, swing  # noqa: E402
 from app.observe import SURE_FROM  # noqa: E402
 from data.load_b import DEFAULT_ZIP, list_files, load_try  # noqa: E402
 
-FRONT = 1
+FRONT, WIDTH = 1, 1920  # pixels, group B's pictures
 NAMES = {Path(n).stem: n for n in list_files()}
 SAME = {"B245": "B249"}  # these two children hop the same recording
 SWING = ("reach", "late", "up")
@@ -61,7 +61,7 @@ def look(attempt: str) -> dict:
         if attempt.split("_")[2] == "2":
             got = (stops.measure(p, t) or {}) | (hop.measure(p, t) or {})
         else:
-            got = landing.measure(p, t) or {}
+            got = landing.measure(p, t, WIDTH) or {}
             arms = swing.numbers(p, t)
             got |= {} if arms is None else dict(zip(SWING, arms, strict=True))
         row |= {f"{name}@{k}": v for name, v in got.items()}

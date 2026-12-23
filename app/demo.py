@@ -107,7 +107,7 @@ def _result_probabilities(task, clues, confidence):
         return None
 
 
-def _measured(task: int, points, t) -> dict:
+def _measured(task: int, points, t, side: int | None = None) -> dict:
     """The clues app.observe needs besides features.clues, for the questions on the result card:
     the time on one foot, the touches, the arms and the lean of a stand (app.one_leg), the arms and the free leg
     of the hops (app.hop), the touches and stops between them (app.stops), the knees and the arms of a jump (app.knees,
@@ -136,7 +136,7 @@ def _measured(task: int, points, t) -> dict:
         from app import knees, swing
         from app.landing import chances
 
-        seen = chances(p, s)
+        seen = chances(p, s, side)
         return {
             KNEE_BEND: knees.chance(p, s),
             ARM_SWING: swing.chance(p, s),
@@ -155,6 +155,8 @@ def _saved_result(path, key: int, task: int, leg: str) -> dict | None:
         d = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    from app.main import picture_side
+
     return {
         "saved_path": str(path),
         "presentation_key": key,
@@ -167,7 +169,7 @@ def _saved_result(path, key: int, task: int, leg: str) -> dict | None:
         "check": bool(d.get("check_by_teacher")),
         "reasons": d.get("reasons", ""),
         "clues": d.get("clues", {}),
-        **_measured(task, d["points25"], d["t"]),
+        **_measured(task, d["points25"], d["t"], picture_side(d["meta"])),
         "duration_s": float(d["t"][-1] - d["t"][0]),
     }
 
@@ -320,6 +322,10 @@ class DemoRunner(Runner):
                 self._attempt_done(bout, recorded=c.state == "recording")
         self._live_attempt(t)
 
+    def _picture(self) -> dict:
+        """The size of the camera picture, for the score of a jump (features.distance)."""
+        return {"width": self.frame_size[0], "height": self.frame_size[1]}
+
     def _judge(self, bout) -> dict | None:
         """Task, score and time of one attempt; None if it is not one of the three tasks."""
         from app.main import score_try
@@ -329,7 +335,7 @@ class DemoRunner(Runner):
 
         c = self.ctrl
         t = bout.t
-        tr = Try(points=bout.points, t=t - t[0], meta={})
+        tr = Try(points=bout.points, t=t - t[0], meta=self._picture())
         try:
             g_task, g_leg, g_conf = predict_task(tr.points, tr.t)
             task = c.preset_task or g_task
@@ -363,7 +369,7 @@ class DemoRunner(Runner):
             "check": conf < CHECK_BY_TEACHER_BELOW,
             "reasons": reasons,
             "clues": clues,
-            **_measured(task, tr.points, tr.t),
+            **_measured(task, tr.points, tr.t, max(self.frame_size)),
             "duration_s": bout.duration_s,
             "headline": headline,
             "bout": bout,
@@ -408,7 +414,7 @@ class DemoRunner(Runner):
         c = self.ctrl
         t = np.array([f[0] for f in frames], dtype=np.float64)
         pts = np.stack([f[1] for f in frames]).astype(np.float32)
-        tr = Try(points=pts, t=t - t[0], meta={})
+        tr = Try(points=pts, t=t - t[0], meta=self._picture())
         try:
             detected = None
             if c.preset_task is not None:
@@ -596,7 +602,7 @@ class DemoRunner(Runner):
 
         t = np.array([f[0] for f in frames_src], dtype=np.float64)
         pts = np.stack([f[1] for f in frames_src]).astype(np.float32)
-        tr = Try(points=pts, t=t - t[0], meta={})
+        tr = Try(points=pts, t=t - t[0], meta=self._picture())
         detecting = recording and self.auto_flow
         try:
             if c.preset_task is not None:

@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "task3-label-check",
+      "runtimeExecutable": ".venv/bin/python",
+      "runtimeArgs": ["scripts/experiments/label_check_server.py", "reports/task3_label_check.html", "runs/labels/task3_check.json"],
+      "port": 8765
+    }
+  ]
+}

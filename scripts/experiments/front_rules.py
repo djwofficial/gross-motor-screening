@@ -38,7 +38,7 @@ def look(attempt: str) -> dict:
     with zipfile.ZipFile(DEFAULT_ZIP) as z:
         tr = load_try(z, NAMES[f"{attempt}_{FRONT}"])
     task = int(attempt.split("_")[2])
-    clues = compute(task, tr.points, tr.t) | _measured(task, tr.points, tr.t)
+    clues = compute(task, tr.points, tr.t) | _measured(task, tr.points, tr.t, 1920)
     row = {"attempt": attempt}
     for o in observe(task, clues):
         row |= {f"said {o.item}": o.answer, f"sure {o.item}": o.sure}

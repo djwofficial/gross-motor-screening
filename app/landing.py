@@ -1,8 +1,11 @@
 """Long jump, questions 3.3, 3.4, 3.6, 3.7 and 3.8 of the observation sheet, for one camera in FRONT of
 the child.
 
-    measure(points, t) -> dict | None   the numbers below; None without a jump to look at
-    chances(points, t) -> dict          the chance of YES per question; None without a jump
+    measure(points, t, side) -> dict | None  the numbers below; None without a jump to look at
+    chances(points, t, side) -> dict         the chance of YES per question; None without a jump
+
+side is the longer side of the picture in pixels: a child who stands far away moves less in it
+(features.distance). Without it nearer is not corrected.
 
     3.3 both feet took off together  off_uneven, off_gap_s, air_s
     3.4 both feet landed together    on_uneven, apart_after, air_s
@@ -42,6 +45,7 @@ from app.swing import _steady
 from common import body25 as b
 from common.geometry import normalize
 from features.clues import compute, timeline
+from features.distance import factor
 
 FEET = [b.R_ANKLE, b.R_HEEL, b.R_BIG_TOE, b.L_ANKLE, b.L_HEEL, b.L_BIG_TOE]
 FAR = 0.15  # a foot this far from its place has left it
@@ -59,7 +63,7 @@ WEIGHTS = {
     "3.3": (0.9874, -4.3360, -6.0542, 11.3677),
     "3.4": (1.1278, -3.5773, -7.0017, 10.3488),
     "3.6": (1.3726, -6.5229, -2.2723, 0.5569),
-    "3.7": (-3.4769, 3.4370, 1.0866, 1.0779),
+    "3.7": (-3.3600, 2.9270, 1.0764, 1.0596),
     "3.8": (-4.6881, 1.6425, 3.8333, -0.2564),
 }
 
@@ -111,7 +115,9 @@ def _apart(when: list[float], longest: float) -> float:
     return abs(when[0] - when[1]) if len(found) == 2 else longest * len(found)
 
 
-def measure(points: np.ndarray, t: np.ndarray) -> dict[str, float] | None:
+def measure(
+    points: np.ndarray, t: np.ndarray, side: float | None = None
+) -> dict[str, float] | None:
     """Every number of NEEDS (NaN when it can't be measured), None without a jump."""
     with np.errstate(all="ignore"), warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)  # frames without a foot give NaN
@@ -131,10 +137,10 @@ def measure(points: np.ndarray, t: np.ndarray) -> dict[str, float] | None:
         away_off = np.nanmean(np.linalg.norm(feet - stood, axis=3), axis=2)
         away_on = np.nanmean(np.linalg.norm(feet - landed, axis=3), axis=2)
         left, back = [], []
-        for side in (0, 1):
-            gone = np.flatnonzero(_part(t, off - 0.5, land) & (away_off[:, side] > FAR))
+        for foot in (0, 1):
+            gone = np.flatnonzero(_part(t, off - 0.5, land) & (away_off[:, foot] > FAR))
             left.append(t[gone[0]] if len(gone) else np.nan)
-            far = np.flatnonzero(_part(t, off, land + 0.4) & (away_on[:, side] > FAR))
+            far = np.flatnonzero(_part(t, off, land + 0.4) & (away_on[:, foot] > FAR))
             back.append(t[far[-1]] if len(far) else np.nan)
         near_off, near_on = _part(t, off - 0.27, off + 0.2), _part(t, land - 0.2, land + 0.27)
         height = np.nanmean(feet[:, :, :, 1], axis=2) - np.nanmean(stood[:, :, 1], axis=1)
@@ -149,15 +155,17 @@ def measure(points: np.ndarray, t: np.ndarray) -> dict[str, float] | None:
             "on_gap_s": _apart(back, 0.3),
             "apart_after": abs(np.nanmean((landed[0] - landed[1])[:, 1])),
             "away_after": np.nanmax(np.linalg.norm(way, axis=1)) if long else np.nan,
-            "nearer": np.nanmean((first - landed)[..., 1]),
+            "nearer": np.nanmean((first - landed)[..., 1]) * factor(points, t, side),
             **_rises(feet, hips, points, t),
             **{k: clues[k] for k in ("air_s", "arm_range", "dx", "hands_low", "jump_size")},
         }
     return {k: float(v) if v != NOT_MEASURED else np.nan for k, v in out.items()}
 
 
-def chances(points: np.ndarray, t: np.ndarray) -> dict[str, float | None]:
-    seen = measure(points, t)
+def chances(
+    points: np.ndarray, t: np.ndarray, side: float | None = None
+) -> dict[str, float | None]:
+    seen = measure(points, t, side)
     if seen is None:
         return dict.fromkeys(NEEDS)
     odds = {q: w[0] + np.dot(w[1:], [seen[k] for k in NEEDS[q]]) for q, w in WEIGHTS.items()}

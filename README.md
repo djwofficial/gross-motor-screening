@@ -113,7 +113,7 @@ python -m app.demo --fake              # no webcam needed
 python -m app.main --fake              # whole pipeline once on a fake try
 python -m app.ui --camera 0 --show-score --mode auto   # old start: child stands still in the area
 python -m dashboard                    # look through saved tries at localhost:8765
-python rescore.py runs/<date>          # score saved tries again, should match (stands saved before 2026-12-23 can differ)
+python rescore.py runs/<date>          # score saved tries again, should match (stands and jumps saved before 2026-12-23 can differ)
 ```
 
 Saved tries end up in `runs/`: one JSON per try plus a `log.csv`. That folder is gitignored.

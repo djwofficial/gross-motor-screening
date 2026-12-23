@@ -25,6 +25,7 @@ import numpy as np
 from app.session import DEFAULT_OUT_DIR, Session
 from common.format import Try
 from features.clues import explain, timeline_and_compute
+from features.distance import seen_from_usual
 from live.convert import halpe_to_body25
 from live.pose import FakePoseStream
 from live.segment import Segmenter
@@ -35,8 +36,15 @@ from model.task_classifier import predict_task
 PRE_ROLL_S = 0.5  # keep this much before the detected start
 
 
+def picture_side(meta: dict) -> int:
+    """The longer side of the camera picture in pixels, 0 when it is not known."""
+    return max(int(meta.get("width") or 0), int(meta.get("height") or 0))
+
+
 def _score_try_with_events(tr: Try, task: int) -> tuple[dict, int, float, str, list[dict]]:
     events, clues = timeline_and_compute(task, tr.points, tr.t)
+    if task == 3:  # a child who stands far from the camera moves less in the picture
+        clues = seen_from_usual(clues, tr.points, tr.t, picture_side(tr.meta), events)
     score, confidence = predict(task, clues)
     return clues, score, confidence, explain(task, clues, events), events
 

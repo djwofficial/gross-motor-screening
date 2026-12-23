@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Label check</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0d0e18);--ink:light-dark(#14110f,#f1f1f6);--dim:light-dark(#5b5b66,#a6a7b8);--line:light-dark(#d9d9e0,#2c2e42);--soft:light-dark(#f3f3f7,#171927);--blue:light-dark(#1d2bd8,#9aa4ff);--on:light-dark(#fff,#0d0e18)}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;flex-direction:column}
+button{font:inherit;color:inherit;background:none;border:1px solid var(--line);border-radius:8px;min-height:44px;padding:6px 14px;cursor:pointer}
+button:hover{border-color:var(--blue)}
+:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+header{display:flex;gap:12px 20px;align-items:center;flex-wrap:wrap;padding:12px 20px;border-bottom:1px solid var(--line)}
+h1{font-size:20px;line-height:1.2;margin:0}
+#total{color:var(--dim);margin-right:auto}
+nav{display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:10px 20px;flex:none}
+nav span{font-size:14px;font-weight:600}nav button+span{margin-left:10px}
+nav button{flex:none;display:flex;gap:6px;align-items:baseline;line-height:1.25;padding:6px 10px}
+nav small{display:block;color:var(--dim);font-size:13px}
+nav [aria-current=true]{background:var(--blue);border-color:var(--blue);color:var(--on)}
+nav [aria-current=true] small{color:inherit}
+main{flex:1;display:flex;flex-direction:column;gap:12px;padding:0 20px 16px;min-height:0}
+h2{font-size:24px;line-height:1.15;margin:0}
+p{margin:0}.dim{color:var(--dim);font-size:14px}
+#cams{flex:1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;min-height:240px}
+#cams button{padding:0;position:relative;background:#05070f;border-radius:10px;overflow:hidden;min-height:0}
+#cams.one{grid-template-columns:minmax(0,1fr)}#cams.one button:not([aria-pressed=true]){display:none}
+#cams span{position:absolute;left:12px;top:8px;color:#e8f8ff;font-size:15px;font-weight:600}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+#seek{flex:1;min-width:140px;height:44px;accent-color:var(--blue)}
+#clock{font-variant-numeric:tabular-nums;color:var(--dim);font-size:14px}
+#play{min-width:120px;font-weight:600}
+#speeds [aria-pressed=true],#parts [aria-pressed=true]{border-color:var(--blue);color:var(--blue);font-weight:600}
+#answers{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:8px}
+#answers button{display:flex;justify-content:space-between;align-items:center;gap:8px;min-height:56px;font-size:17px;line-height:1.2;text-align:left;font-weight:600;background:var(--soft)}
+#answers button.was{background:var(--blue);border-color:var(--blue);color:var(--on)}
+kbd{font:600 13px/1 inherit;font-family:inherit;border:1px solid currentColor;border-radius:5px;padding:4px 7px;opacity:.75}
+#bar{height:6px;background:var(--line);border-radius:3px;overflow:hidden;flex:none}#bar i{display:block;height:100%;background:var(--blue)}
+#save{background:var(--blue);border-color:var(--blue);color:var(--on);font-weight:600}
+#where{margin-right:auto}
+@media(max-width:640px){
+header{padding:6px 12px;gap:8px}h1{display:none}#save{min-height:36px;padding:4px 12px}
+nav{padding:6px 12px;gap:4px}nav button{padding:3px 7px;font-size:14px;min-height:32px}
+main{padding:0 12px 10px;gap:8px}h2{font-size:19px}#rule{font-size:14px;line-height:1.35}#limit{font-size:13px;line-height:1.3}
+#cams{grid-template-columns:minmax(0,1fr);grid-auto-rows:minmax(0,1fr);gap:6px;min-height:330px}
+#play{min-width:0}#seek{min-width:90px}.row{gap:6px}#speeds button,#parts button,#play{padding:6px 10px;font-size:14px}
+#answers button{font-size:15px;min-height:48px;padding:4px 10px}kbd{padding:3px 5px}#help{display:none}
+}
+</style>
+</head>
+<body>
+<header><h1 id="name">Label check</h1><span id="total" role="status"></span><button id="save">Download answers</button></header>
+<nav id="tabs" aria-label="Questions"></nav>
+<main>
+<div><h2 id="title"></h2><p id="rule"></p><p id="limit" class="dim"></p></div>
+<section id="cams" aria-label="Three cameras of the same attempt">
+<button data-cam="1"><canvas></canvas><span>Camera 1</span></button>
+<button data-cam="2"><canvas></canvas><span>Camera 2</span></button>
+<button data-cam="3"><canvas></canvas><span>Camera 3</span></button>
+</section>
+<div class="row"><button id="play">Pause all</button><input id="seek" type="range" min="0" value="0" aria-label="Position in the clip"><span id="clock"></span><span id="parts" class="row"></span><span id="speeds" class="row"></span></div>
+<div id="answers"></div>
+<div id="bar"><i></i></div>
+<div class="row"><button id="back">Previous</button><button id="skip">Skip</button><span id="where" class="dim"></span></div>
+<p class="dim" id="help">Click a camera to enlarge it, click again for all three. Blue = the child's left side, orange = right side. Space pauses, left/right arrows step one frame, Backspace goes back. Earlier answers are hidden on purpose, so they don't influence you.</p>
+<p class="dim" id="note"></p>
+</main>
+<script>
+{
+const D=/*DATA*/null;
+const TASK={1:"Stand on one leg",2:"Hop on one leg",3:"Long jump"};
+const LOW=[10,11,13,14,19,20,21,22,23,24],LEGS=[8,9,12,...LOW],ARMS=[1,2,3,4,5,6,7],HEAD=[0,15,16,17,18];
+// o: [answer in the sheet's codes, button, detail]; look: body points that stay bright; part: the moment that repeats, in seconds from [take-off, landing]
+const YN=[["Y","Yes"],["N","No"]],COUNT=[["N","Never","0"],["Y","Once","1"],["Y","Twice or more","2"]];
+const Q={
+"1.2":{t:"How often does the raised foot touch the floor?",r:"After the first lift, count every time the foot comes down and goes up again.",h:"Coming down for good at the end does not count.",o:COUNT,look:LOW},
+"1.3":{t:"What does the standing foot do?",r:"Does the foot the child stands on slide, shuffle or hop to keep balance?",h:"The ring shows where that foot stood when the other foot went up.",o:[["N","Stays in place","still"],["Y","Slides or shuffles","slide"],["Y","Hops","hop"]],look:LOW},
+"1.4":{t:"What do the arms do?",r:"Do the arms make big, repeated movements to keep balance? Arms held out and still count as Still.",o:[["N","Still","still"],["N","Small moves","small"],["Y","Big, repeated moves","big"]],look:ARMS},
+"1.5":{t:"How much does the body lean?",r:"Take the moment when the upper body tips the most, sideways or forward and back.",h:"The dashed line shows straight up.",o:[["N","Stays upright","upright"],["N","Small wobble","wobble"],["Y","Clearly tips","tips"]],look:[0,1,2,5,8,9,12]},
+"2.2":{t:"How often does the raised foot touch the floor?",r:"Count only between the first hop and the last hop.",o:COUNT,look:LOW},
+"2.3":{t:"How often does the child stop between hops?",r:"A stop: the child visibly stops, then hops again. One smooth run of hops is Never.",o:COUNT},
+"2.4":{t:"What do the arms do during the hops?",r:"Swing forward: bent arms move forward together with the hops. Flapping sideways is not forward.",o:[["N","Held still","still"],["N","Move, but not forward","other"],["Y","Swing forward","swing"]],look:ARMS},
+"2.5":{t:"What does the free leg do during the hops?",r:"Swings: the raised leg goes forward and back like a pendulum, together with the hops.",o:[["N","Held still","still"],["N","Moves, but no swing","other"],["Y","Swings","swing"]],look:LEGS},
+"3.2":{t:"How high do both hands get at take-off?",r:"Take the highest moment around take-off. If one hand stays lower, answer for the lower hand.",h:"The dashed lines show the eyes and the shoulders.",o:[["N","Below the shoulders","low"],["N","Shoulders to eyes","middle"],["Y","Eyes or higher","high"]],look:[...ARMS,...HEAD],lines:["eyes","shoulders"],part:["Take-off",-.7,"takeoff",.35]},
+"3.4":{t:"Which foot lands first?",r:"Look at the moment the feet touch the floor again.",h:"Blue = left foot, orange = right foot.",o:[["Y","Both together","together"],["N","Left first (blue)","left"],["N","Right first (orange)","right"]],look:LOW,part:["Landing",-.35,"landing",.35]},
+"3.5":{t:"How far do both hands come down at landing?",r:"Compare the hands in the air with the hands just after the feet land.",h:"The dashed lines show the shoulders and the hips.",o:[["N","Not at all","none"],["N","A little","little"],["Y","Clearly, toward the knees","clear"]],look:ARMS,lines:["shoulders","hips"],part:["Landing",-.45,"landing",.6]},
+"3.6":{t:"What happens after the landing?",r:"Extra step: a foot steps to keep balance once both feet have landed.",o:[["Y","Stays in balance","stays"],["N","Extra step","step"],["N","Hand on the floor or fall","fall"]],part:["Landing",-.3,"landing",2.2]},
+"3.7":{t:"How far is the jump?",r:"From the toes at take-off to the heels at landing, compared with the child's own standing height.",h:"The line on the floor starts at the toes. Its marks are at half and at one body height.",o:[["U","Under half"],["H","Half to one"],["O","Over one"]],look:LOW,part:["Jump",-.3,"takeoff",0,.6]}};
+const CANT=["C","Can't tell"],options=q=>[...Q[q].o,CANT],code=o=>o[2]??o[0];
+const BONES=[[1,8],[1,2],[2,3],[3,4],[1,5],[5,6],[6,7],[8,9],[9,10],[10,11],[8,12],[12,13],[13,14],[1,0],[0,15],[15,17],[0,16],[16,18],[14,19],[19,20],[14,21],[11,22],[22,23],[11,24]];
+const RIGHT=new Set([2,3,4,9,10,11,15,17,22,23,24]),LEFT=new Set([5,6,7,12,13,14,16,18,19,20,21]);
+const col=i=>RIGHT.has(i)?"#ff9f43":LEFT.has(i)?"#2fa8ff":"#eafcff";
+const $=id=>document.getElementById(id),KEY=D.share?"label-check-"+D.share:"cek-label-task3-v1",list={};
+const KEYS=[...new Set(D.todo.map(t=>t[0]))]; // only the questions in the list, in its order
+for(const q of KEYS)list[q]=D.todo.filter(t=>t[0]===q).map(t=>t[1]);
+let saved={},canStore=true;
+try{saved=JSON.parse(localStorage.getItem(KEY)||"{}")}catch(e){canStore=false}
+let who=""; // shared file: a random code instead of a name, the same one when this person downloads again
+if(D.share){try{who=localStorage.getItem(KEY+"-who")||""}catch(e){}
+ who||=Array.from(crypto.getRandomValues(new Uint8Array(6)),b=>"abcdefghjkmnpqrstuvwxyz23456789"[b%31]).join("");
+ try{localStorage.setItem(KEY+"-who",who)}catch(e){}}
+const id=(q,f)=>q+"|"+f,next=q=>{const i=list[q].findIndex(f=>!saved[id(q,f)]);return i<0?list[q].length:i};
+let q=KEYS.find(k=>next(k)<list[k].length)||KEYS[0],at=next(q),speeds={},range=null,only=true,marks={},playing=true,pos=0,last=0,views=[],n=0,opened=0,token=0,unsent=false;
+const speed=()=>speeds[q]??(D.share&&Q[q].part&&q!=="3.6"?.25:.5); // take-off and landing are over in a blink
+const served=location.protocol==="http:"; // label_check_server.py: every answer also goes to a file
+const send=async part=>{try{const r=await fetch("/answers",{method:"POST",body:JSON.stringify(part)});if(!r.ok)throw 0;$("note").textContent=""}catch(e){$("note").textContent="Not saved to the file: the local server does not answer. Your answers are still in this tab; download them."}};
+const store=()=>{try{localStorage.setItem(KEY,JSON.stringify(saved))}catch(e){canStore=false}
+ $("note").textContent=canStore?"":"This browser cannot keep your answers. Download them before you close the page."};
+async function read(name){
+ const raw=Uint8Array.from(atob(D.clips[name]),c=>c.charCodeAt(0));
+ const pts=new Int16Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+ return{pts,n:pts.length/50};
+}
+function box(pts,from,to){ // the part of the picture that the child uses in these frames
+ const xs=[],ys=[];for(let i=from*50;i<Math.min((to+1)*50,pts.length);i+=2)if(pts[i]||pts[i+1]){xs.push(pts[i]);ys.push(pts[i+1])}
+ const e=a=>{a.sort((x,y)=>x-y);return[a[Math.floor(a.length*.003)]||0,a[Math.ceil(a.length*.997)-1]||1]};
+ return[...e(xs),...e(ys)];
+}
+async function load(base){ // the three files start at the same moment, so one clock plays them all
+ const mine=++token,v=await Promise.all(["1","2","3"].map(c=>D.clips[base+c]?read(base+c):null));
+ if(mine!==token)return;
+ views=v;n=Math.max(...v.map(x=>x?x.n:0));marks=D.marks?.[base.slice(0,-1)]||{};
+ const p=Q[q].part,j=marks.jump;range=null;
+ if(p&&j){const f=p[2]==="landing"?j[1]:j[0],e=p.length>4?j[1]+p[4]*D.fps:f+p[3]*D.fps;range=[Math.max(0,Math.round(f+p[1]*D.fps)),Math.min(n-1,Math.round(e))]}
+ const tape=q==="3.7"&&marks.tape;
+ v.forEach((x,c)=>{if(!x)return;x.fit=box(x.pts,0,n);x.near=range&&box(x.pts,...range);
+  if(tape)for(const[a,b]of tape[c].flat())for(const f of[x.fit,x.near]){f[0]=Math.min(f[0],a);f[1]=Math.max(f[1],a);f[2]=Math.min(f[2],b);f[3]=Math.max(f[3],b+20)}});
+ pos=only&&range?range[0]:0;$("seek").max=n-1;parts();
+}
+function draw(now){
+ const r=devicePixelRatio||1;
+ const[from,to]=only&&range||[0,n-1];
+ if(n&&playing){pos+=(now-last)/1000*D.fps*speed();if(pos>to+D.fps*speed()*.6||pos<from)pos=from}
+ const at=Math.min(Math.floor(pos),to);
+ document.querySelectorAll("#cams canvas").forEach((c,v)=>{
+  const w=Math.round(c.clientWidth*r),h=Math.round(c.clientHeight*r);if(!w)return;
+  if(c.width!==w||c.height!==h){c.width=w;c.height=h}
+  const g=c.getContext("2d");g.clearRect(0,0,w,h);const V=views[v];
+  if(!V){if(n){g.fillStyle="#a3bdd1";g.font=15*r+"px system-ui";g.textAlign="center";g.fillText("Not in the dataset",w/2,h/2)}return}
+  const k=Math.min(at,V.n-1),[x0,x1,y0,y1]=only&&range?V.near:V.fit,s=Math.min(w*.84/Math.max(x1-x0,1),h*.78/Math.max(y1-y0,1));
+  const ox=(w-(x1-x0)*s)/2-x0*s,oy=(h-(y1-y0)*s)/2-y0*s+h*.03,P=i=>{const a=V.pts[k*50+i*2],b=V.pts[k*50+i*2+1];return a||b?[a*s+ox,b*s+oy]:null};
+  const N=P(1),H=P(8),look=D.share&&Q[q].look,bright=(...ids)=>!look||ids.every(i=>look.includes(i))?1:.28;
+  const at2=([x,y])=>[x*s+ox,y*s+oy],mid=(...ids)=>{const v=ids.map(P).filter(Boolean);return v.length?v.reduce((t,a)=>t+a[1],0)/v.length:null};
+  const line=(a,b,dash)=>{g.setLineDash(dash?[6*r,5*r]:[]);g.beginPath();g.moveTo(...a);g.lineTo(...b);g.stroke();g.setLineDash([])};
+  g.strokeStyle=g.fillStyle="#b9cad7";g.lineWidth=2*r;g.font=13*r+"px system-ui";g.textAlign="left";g.textBaseline="middle";
+  if(q==="1.5"&&N&&H)line(H,[H[0],H[1]-1.4*Math.hypot(N[0]-H[0],N[1]-H[1])],true);
+  if(N&&H)for(const[name,y]of[["eyes",mid(15,16)??mid(0)],["shoulders",mid(2,5)??N[1]],["hips",H[1]]])if(Q[q].lines?.includes(name)&&y!==null){
+   const e=1.5*Math.hypot(N[0]-H[0],N[1]-H[1]);line([N[0]-e,y],[N[0]+e,y],true);g.fillText(name,N[0]+e+5*r,y)}
+  if(q==="1.3"&&marks.foot&&k>=marks.foot.frame){const[x,y]=at2(marks.foot.spots[v]),e=.17*(N&&H?Math.hypot(N[0]-H[0],N[1]-H[1]):60*r);g.lineWidth=2*r;g.beginPath();g.ellipse(x,y,1.5*e,.7*e,0,0,7);g.stroke()}
+  if(q==="3.7"&&marks.tape){const m=marks.tape[v].map(t=>t.map(at2)),c=m.map(([a,b])=>[(a[0]+b[0])/2,(a[1]+b[1])/2]);line(c[0],c[2]);g.lineWidth=2.5*r;
+   m.forEach(([a,b],i)=>{line(a,b);const e=a[1]>b[1]?a:b;g.textAlign="center";g.fillText(["0","\u00bd","1"][i],e[0],e[1]+11*r)})}
+  g.lineCap="round";g.lineWidth=3.5*r;
+  for(const[i,j]of BONES){const a=P(i),b=P(j);if(a&&b){g.globalAlpha=bright(i,j);g.strokeStyle=col(j)!=="#eafcff"?col(j):col(i);g.beginPath();g.moveTo(...a);g.lineTo(...b);g.stroke()}}
+  for(let i=0;i<25;i++){const a=P(i);if(a){g.globalAlpha=bright(i);g.fillStyle=col(i);g.beginPath();g.arc(...a,4*r,0,7);g.fill()}}
+  g.globalAlpha=1;
+ });
+ if(n){$("seek").value=at;$("clock").textContent=(at/D.fps).toFixed(1)+" / "+((n-1)/D.fps).toFixed(1)+" s"}
+ last=now;requestAnimationFrame(draw);
+}
+const zoom=c=>{const box=$("cams"),on=c&&!box.classList.contains("one");box.classList.toggle("one",!!on);for(const b of box.children)b.setAttribute("aria-pressed",!!on&&b===c)};
+for(const b of $("cams").children)b.onclick=()=>{zoom(b);b.blur()};
+function pick(box,items,now,set){$(box).replaceChildren(...items.map(([v,t])=>{const b=document.createElement("button");b.textContent=t;b.setAttribute("aria-pressed",v===now);b.onclick=()=>{set(v);b.blur()};return b}))}
+const parts=()=>pick("parts",range?[[true,Q[q].part[0]+" only"],[false,"Whole clip"]]:[],only,v=>{only=v;if(v)pos=range[0];parts()});
+function show(newClip=true){
+ const total=D.todo.length,done=D.todo.filter(t=>saved[id(...t)]).length;
+ $("total").textContent=done+" of "+total+" answers done";
+ $("tabs").replaceChildren(...KEYS.flatMap((k,i)=>{const b=document.createElement("button"),m=document.createElement("small");b.textContent=k;b.title=Q[k].t;m.textContent=list[k].filter(f=>saved[id(k,f)]).length+" / "+list[k].length;b.append(m);b.setAttribute("aria-current",k===q);b.onclick=()=>{q=k;at=next(k);show();b.blur()};if(KEYS[i-1]?.[0]===k[0])return b;const t=document.createElement("span");t.textContent=TASK[k[0]];return[t,b]}));
+ const f=list[q][at],ok=!!f;
+ $("title").textContent=q+" "+Q[q].t;$("rule").textContent=ok?Q[q].r:(D.share?(done<total?"This question is done. Pick another question above.":"All done, thank you! Click Download answers, then tell your Claude: retrain."):"These are done. Claude is reading your answers and will put the next clips here.");$("limit").textContent=ok&&Q[q].h||"";
+ $("where").textContent=ok?"Clip "+(at+1)+" of "+list[q].length:"";
+ $("bar").firstElementChild.style.width=100*list[q].filter(x=>saved[id(q,x)]).length/list[q].length+"%";
+ $("answers").replaceChildren(...(ok?options(q):[]).map((o,i)=>{const b=document.createElement("button"),k=document.createElement("kbd"),old=saved[id(q,f)];b.textContent=o[1];k.textContent=keyOf(o,i);b.append(k);if(old&&(old.d??old.a)===code(o))b.className="was";b.onclick=()=>answer(o);return b}));
+ if(!ok&&D.share&&done===total){const b=document.createElement("button");b.textContent="Download answers";b.className="was";b.onclick=()=>$("save").click();$("answers").append(b)}
+ pick("speeds",[[1,"1x"],[.5,"0.5x"],[.25,"0.25x"]],speed(),v=>{speeds[q]=v;show(false)});
+ if(newClip){zoom(null);opened=performance.now();if(ok)load(f.slice(0,-1));else{token++;views=[];n=0;range=null;parts();$("clock").textContent=""}}
+}
+const keyOf=(o,i)=>o===CANT||Q[q].o===YN?o[0]:String(i+1); // 1 2 3 and C, or Y N C
+function answer(o){
+ const f=list[q][at];if(!f)return;
+ saved[id(q,f)]={a:o[0],...(o[2]&&{d:o[2]}),s:+((performance.now()-opened)/1000).toFixed(1),t:new Date().toISOString(),c:"123"};unsent=true;store();if(served)send({[id(q,f)]:saved[id(q,f)]});
+ at++;while(at<list[q].length&&saved[id(q,list[q][at])])at++;if(at>=list[q].length)at=next(q);if(at>=list[q].length){const k=KEYS.find(k=>next(k)<list[k].length);if(k){q=k;at=next(k)}}show();
+}
+const back=()=>{if(at>0){at--;show()}},skip=()=>{if(at<list[q].length-1){at++;show()}};
+const toggle=()=>{playing=!playing;$("play").textContent=playing?"Pause all":"Play all"},whole=()=>{if(only&&range&&(pos<range[0]||pos>range[1])){only=false;parts()}},step=d=>{if(playing)toggle();pos=Math.min(Math.max(Math.floor(pos)+d,0),n-1);whole()};
+$("play").onclick=e=>{toggle();e.target.blur()};$("back").onclick=back;$("skip").onclick=skip;
+$("seek").oninput=e=>{if(playing)toggle();pos=+e.target.value;whole()};
+$("save").onclick=()=>{
+ const rows=D.todo.filter(t=>saved[id(...t)]).map(t=>{const r=saved[id(...t)];return[...t,r.a,r.d??"",r.s,r.t,r.c].join(",")});
+ const a=document.createElement("a");a.href=URL.createObjectURL(new Blob(["q,file,answer,detail,seconds,time,camera\n"+rows.join("\n")+"\n"],{type:"text/csv"}));a.download=D.share?"label_answers_"+D.share+"_"+who+".csv":"label_check_answers.csv";a.click();unsent=false;
+};
+addEventListener("keydown",e=>{
+ if(e.metaKey||e.ctrlKey||e.altKey)return;const k=e.key;
+ if(k===" "&&e.target.tagName!=="BUTTON"){toggle();e.preventDefault()}
+ else if(k==="ArrowLeft"||k==="ArrowRight"){step(k==="ArrowLeft"?-1:1);e.preventDefault()}
+ else if(k==="Backspace"){back();e.preventDefault()}
+ else if(!e.repeat){const o=options(q).find((o,i)=>keyOf(o,i)===k.toUpperCase());if(o)answer(o)}
+});
+addEventListener("beforeunload",e=>{if(!canStore&&unsent)e.preventDefault()});
+const start=()=>{q=KEYS.find(k=>next(k)<list[k].length)||KEYS[0];at=next(q);store();show();requestAnimationFrame(t=>{last=t;draw(t)})};
+if(served)fetch("/answers").then(r=>r.json()).then(old=>{const mine=saved;saved={...mine,...old};const extra=Object.fromEntries(Object.entries(mine).filter(([k])=>!old[k]));if(Object.keys(extra).length)send(extra)}).catch(()=>{}).finally(start);
+else start();
+if(D.title)$("name").textContent=document.title=D.title;
+}
+</script>
+</body>
+</html>

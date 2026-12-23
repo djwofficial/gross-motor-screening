@@ -392,7 +392,7 @@ def test_the_buttons_under_the_biggest_popup_stay_above_the_bar(monkeypatch, siz
     assert y > 0 and y + h + 14 + 36 <= screen.BAR_Y  # REPLAY and CLOSE: _popup_box
 
 
-def test_the_switch_lights_the_answered_side_and_fills_only_a_sure_answer():
+def test_a_row_shows_only_its_answer_and_fills_only_a_sure_one():
     rows = [
         screen._Stat("sure yes", None, answer=True, number=False),
         screen._Stat("sure no", None, answer=False, number=False),
@@ -409,10 +409,15 @@ def test_the_switch_lights_the_answered_side_and_fills_only_a_sure_answer():
 
     yes, no = lit(0, screen.ACCENT), lit(1, screen.TEXT)
     assert min(yes.size, no.size) > 500  # a filled side
-    assert yes.max() < no.min()  # YES is always the left side, NO the right side
+    assert (
+        abs(int(yes.min()) - int(no.min())) <= 2 and abs(int(yes.max()) - int(no.max())) <= 2
+    )  # one place
     assert lit(1, screen.ACCENT).size == lit(2, screen.ACCENT).size == lit(2, screen.TEXT).size == 0
     outline = lit(2, screen.DIM)
-    assert 0 < outline.size < 500 and outline.min() >= no.min() - 2  # not filled, on the NO side
+    assert 0 < outline.size < 500 and outline.min() >= no.min() - 2  # not filled
+    assert (
+        lit(0, screen.FAINT).size == lit(1, screen.FAINT).size == 0
+    )  # the other word is not there
     assert cv.texts == [
         *("sure yes", "YES", "sure no", "NO", "unsure no", "NO ?"),
         *("no measure", "Not measured", screen.UNSURE_NOTE),
@@ -421,7 +426,7 @@ def test_the_switch_lights_the_answered_side_and_fills_only_a_sure_answer():
 
 @pytest.mark.parametrize("task", [1, 2, 3])
 @pytest.mark.parametrize("width", [504, 416])  # the result card, and the replay card at 1280x720
-def test_the_text_of_a_row_never_reaches_its_switch(task, width):
+def test_the_text_of_a_row_never_reaches_its_answer(task, width):
     row = result(task=task)
     row["clues"].update(hops=12.0, n_air=12.0, jump_size=12.88)
     row.update(foot_up_s=28.8, foot_downs=12.0)
