@@ -15,8 +15,7 @@ who might need a closer look. It is not a diagnosis.
 The model is trained on group B of the Korean child motor development dataset
 (Kim et al. 2023). Real kids from our testing day are only used to test, never to train.
 
-More background: [docs/project.md](docs/project.md). Rules for the team and for AI tools:
-[AGENTS.md](AGENTS.md), read it before your first PR.
+Rules for the team and for AI tools: [AGENTS.md](AGENTS.md), read it before your first PR.
 
 ## Setup
 
@@ -152,7 +151,7 @@ viz/        stick figure replay, face blur
 dashboard/  local read-only page for saved runs
 scripts/    dataset summary, clue checks, task 3 experiments
 tests/      contracts/ (the interfaces) + everything else
-docs/       project background, task cards, per-person notes, testing day sheets
+docs/       only the body points of the team's own test clips (used by the tests)
 ```
 
 ## Who

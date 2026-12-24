@@ -21,3 +21,15 @@ __pycache__/
 .DS_Store
 .vscode/
 .idea/
+
+# Only code and the README go to GitHub. Slides, study output and notes stay on the laptop:
+# the slides hold videos of real children from testing day (AGENTS.md, rule 5).
+/presentation/
+/reports/
+/docs/*
+!/docs/task_cards/
+/docs/task_cards/*
+!/docs/task_cards/team_clips_27_try.zip
+/.audit/
+*.pptx
+*.log
