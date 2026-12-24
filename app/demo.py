@@ -53,7 +53,6 @@ from app.observe import (
     ARM_TRAVEL,
     ARMS_FORWARD,
     BALANCED,
-    FAR,
     FOOT_DOWNS,
     FOOT_UP,
     KNEE_BEND,
@@ -146,7 +145,6 @@ def _measured(task: int, points, t, side: int | None = None) -> dict:
             TOOK_OFF: seen["3.3"],
             LANDED: seen["3.4"],
             BALANCED: seen["3.6"],
-            FAR: seen["3.7"],
             MORE_JUMPS: seen["3.8"],
         }
     return {}

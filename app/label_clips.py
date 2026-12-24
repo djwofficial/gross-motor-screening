@@ -5,9 +5,14 @@ what was measured (app.label_screen shows them, app.evidence chooses the moment 
                                                bare: without the dark bands for the texts
     fill(clips, n_frames, video, stopped)      draws every picture, in one pass over raw.mp4
 
-The camera picture is behind the heat when there is one (consent level 3 and a saved raw.mp4), otherwise a
-plain figure made of the points. Only real frames are shown, never one made up in between: several
-questions are about timing. Nothing is judged or saved here.
+The look follows video analysis tools for sport (Kinovea, Dartfish StroMotion): the measured part of the
+body takes the heat colour, the way of a hand or a foot is a thin line, and an earlier pose stays as a
+faint ghost to compare with. Heat only, no rings around joints or feet (Daryn, 2026-12-23).
+
+The camera picture is behind the heat when there is one (consent level 3 and a saved raw.mp4), and then no
+stick figure is drawn over the child. Otherwise the child is the stick figure of the main window (the
+RTMPose points), a little darker so that the heat stands out. Only real frames are shown, never one made up in between: several questions are about
+timing. Nothing is judged or saved here.
 """
 
 from __future__ import annotations
@@ -18,19 +23,22 @@ from pathlib import Path
 import numpy as np
 
 from app import screen as s
-from app.evidence import FOOT, Evidence, Glow, Place, Strip
+from app.evidence import FOOT, Evidence, Ghost, Glow, Level, Place
 from common import body25 as b
 
 MOST_FRAMES = 90  # of one video; a longer part leaves out frames evenly
-TOP_H, FOOT_H = 50, 40  # of one video: the question above the child, the answer below
-MARGIN = 0.12  # room around the child, share of its height
-HEAT_FROM = 48  # where the heat colours start in the colour map: below it is nearly black
+TOP_H, FOOT_H = 46, 40  # of one video: the question above the child, the answer below
+BAND_H = 26  # above the answer: the bar or the time strip
+MARGIN = 0.09  # room around the child, share of its height
+HEAT_FROM = 56  # where the heat colours start in the colour map: below it is nearly black
 SEEN = 0.1
 LONGEST_FOOT = 0.5  # torso lengths from the ankle to the heel or the toe; further is a wrong point
 NO_PICTURE = 48  # a raw.mp4 with nothing brighter than this was saved without a camera
 
-
-# ---------------------------------------------------------------------- heat
+MARK = s._bgr("#9fb8cc")  # lines to compare with
+FIGURE, GHOST = 0.62, 0.2  # how bright the stick figure is, and an earlier pose of it
+_GREY = np.array([[0.114, 0.587, 0.299]] * 3)
+_DULL = 0.62 * (0.55 * np.eye(3) + 0.45 * _GREY)  # the camera picture: nearly grey, and darker
 
 
 @lru_cache(maxsize=1)
@@ -43,45 +51,88 @@ def heat_colours() -> np.ndarray:
     return cv2.applyColorMap(steps[:, None], cv2.COLORMAP_INFERNO)[:, 0]
 
 
-@lru_cache(maxsize=512)
-def _blob(rx: int, ry: int) -> np.ndarray:
-    """A soft spot: 1 in the middle, 0 at its edge."""
-    y, x = np.mgrid[-ry : ry + 1, -rx : rx + 1].astype(np.float32)
-    return np.clip(1 - (x / (rx + 0.5)) ** 2 - (y / (ry + 0.5)) ** 2, 0, 1) ** 1.4
+def _fixed(xy) -> np.ndarray:
+    """Pixels -> OpenCV's eighths of a pixel. A point that was not found gives 0: don't draw it."""
+    return np.round(np.nan_to_num(np.asarray(xy, np.float64)) * 8).astype(np.int32)
 
 
-def _put(field: np.ndarray, x: float, y: float, radius: float, heat: float, flat=1.0) -> None:
-    """A spot of heat at (x, y); where two spots meet the hotter one counts."""
-    if heat <= 0.02 or not (np.isfinite(x) and np.isfinite(y)):
-        return
-    rx, ry = max(int(round(radius)), 1), max(int(round(radius * flat)), 1)
-    x0, y0 = int(round(x)) - rx, int(round(y)) - ry
-    h, w = field.shape
-    xa, ya, xb, yb = max(x0, 0), max(y0, 0), min(x0 + 2 * rx + 1, w), min(y0 + 2 * ry + 1, h)
+class Heat:
+    """What is hot in one picture: shapes with an edge, each with its own heat, and a little light around
+    them. Where two shapes meet the hotter one counts. A cold shape is thin like glass, a hot one solid."""
+
+    def __init__(self, w: int, h: int, light: float):
+        self.value = np.zeros((h, w), np.uint8)  # the heat of the shape at a pixel
+        self.cover = np.zeros((h, w), np.uint8)  # how much of the pixel it covers
+        self._value, self._cover = np.zeros_like(self.value), np.zeros_like(self.cover)
+        self.light = max(light, 2.0)
+
+    def _keep(self, xy: np.ndarray, reach: float) -> None:
+        """Take over what was just drawn around the points xy."""
+        h, w = self.value.shape
+        x0, y0 = (max(int(v - reach) - 2, 0) for v in xy.min(axis=0))
+        x1, y1 = (int(v + reach) + 3 for v in xy.max(axis=0))
+        part = (slice(y0, min(y1, h)), slice(x0, min(x1, w)))
+        np.maximum(self.value[part], self._value[part], out=self.value[part])
+        np.maximum(self.cover[part], self._cover[part], out=self.cover[part])
+        self._value[part], self._cover[part] = 0, 0
+
+    @staticmethod
+    def _ink(heat: float) -> tuple[int, int]:
+        return max(int(round(min(heat, 1.0) * 255)), 1), int(round(min(0.3 + heat, 1.0) * 255))
+
+    def line(self, xy, heat: float, thick: float) -> None:
+        """A line through the points xy."""
+        import cv2
+
+        xy = np.asarray(xy, np.float64)
+        if heat <= 0.02 or len(xy) < 2 or not np.isfinite(xy).all():
+            return
+        value, cover = self._ink(heat)
+        wide = max(int(round(thick)), 2)
+        cv2.polylines(self._value, [_fixed(xy)], False, value, wide + 2, cv2.LINE_8, 3)
+        cv2.polylines(self._cover, [_fixed(xy)], False, cover, wide, cv2.LINE_AA, 3)
+        self._keep(xy, wide)
+
+    def oval(self, xy, rx: float, ry: float, heat: float, thick: float = -1) -> None:
+        """An oval around xy: a ring `thick` wide, or filled."""
+        import cv2
+
+        xy = np.asarray(xy, np.float64)
+        if heat <= 0.02 or not np.isfinite(xy).all():
+            return
+        value, cover = self._ink(heat)
+        at, size = tuple(_fixed(xy)), (int(rx * 8), int(ry * 8))
+        wide = -1 if thick < 0 else max(int(round(thick)), 2)
+        cv2.ellipse(self._value, at, size, 0, 0, 360, value, wide if wide < 0 else wide + 2, 8, 3)
+        cv2.ellipse(self._cover, at, size, 0, 0, 360, cover, wide, cv2.LINE_AA, 3)
+        self._keep(xy[None], max(rx, ry) + max(wide, 0))
+
+    def onto(self, img: np.ndarray) -> None:
+        """Lay the shapes over the picture."""
+        import cv2
+
+        if not self.cover.any():
+            return
+        colours = heat_colours()
+        reach = int(self.light * 2) * 2 + 1
+        near = cv2.dilate(self.value, np.ones((reach, reach), np.uint8))
+        around = cv2.GaussianBlur(self.cover, (0, 0), self.light).astype(np.float32) * (0.5 / 255)
+        solid = self.cover.astype(np.float32) / 255
+        out = cv2.blendLinear(img, colours[near], 1 - around, around)
+        img[:] = cv2.blendLinear(out, colours[self.value], 1 - solid, solid)
+
+
+def _word(img: np.ndarray, x: float, y: float, text: str, size: int, colour) -> None:
+    """A word with its middle at (x, y)."""
+    ink = s._ink(text, size, "bold")
+    h, w = ink.shape[:2]
+    x0, y0 = int(round(x - w / 2)), int(round(y - h / 2))
+    xa, ya, xb, yb = max(x0, 0), max(y0, 0), min(x0 + w, img.shape[1]), min(y0 + h, img.shape[0])
     if xa >= xb or ya >= yb:
         return
-    spot = _blob(rx, ry)[ya - y0 : yb - y0, xa - x0 : xb - x0] * float(heat)
-    np.maximum(field[ya:yb, xa:xb], spot, out=field[ya:yb, xa:xb])
-
-
-def _along(field, p, q, radius: float, heat_p: float, heat_q: float) -> None:
-    """Heat along the line from p to q, fading to its sides like a spot."""
-    if max(heat_p, heat_q) <= 0.02 or not (np.isfinite(p).all() and np.isfinite(q).all()):
-        return
-    h, w = field.shape
-    r = max(radius, 1.0)
-    xa, ya = (max(int(min(p[k], q[k]) - r), 0) for k in (0, 1))
-    xb, yb = min(int(max(p[0], q[0]) + r) + 2, w), min(int(max(p[1], q[1]) + r) + 2, h)
-    if xa >= xb or ya >= yb:
-        return
-    x = np.arange(xa, xb, dtype=np.float32)[None] - p[0]
-    y = np.arange(ya, yb, dtype=np.float32)[:, None] - p[1]
-    dx, dy = q[0] - p[0], q[1] - p[1]
-    long = max(dx * dx + dy * dy, 1e-6)
-    u = np.clip((x * dx + y * dy) / long, 0, 1)
-    off = ((x - u * dx) ** 2 + (y - u * dy) ** 2) / (r * r)
-    spot = np.clip(1 - off, 0, 1) ** 1.4 * (heat_p + (heat_q - heat_p) * u)
-    np.maximum(field[ya:yb, xa:xb], spot, out=field[ya:yb, xa:xb], casting="same_kind")
+    a = ink[ya - y0 : yb - y0, xa - x0 : xb - x0].astype(np.float32) / 255
+    part = img[ya:yb, xa:xb]
+    part[:] = part * (1 - a) + np.asarray(colour, np.float32) * a
 
 
 # ---------------------------------------------------------------------- one video
@@ -92,7 +143,7 @@ class Clip:
 
     def __init__(self, ev: Evidence, points, t, body, size: tuple[int, int], bare: bool = False):
         self.ev, self.body, self.size = ev, body, size
-        self.top, self.foot = (0, 0) if bare else (TOP_H, FOOT_H)
+        self.top, self.foot = (0, 0) if bare else (TOP_H, FOOT_H + BAND_H)
         part = np.flatnonzero((t >= ev.start_s - 1e-6) & (t <= ev.end_s + 1e-6))
         part = part if len(part) else np.array([0])
         if len(part) > MOST_FRAMES:
@@ -101,6 +152,9 @@ class Clip:
         self.times = t[part] - t[part[0]]
         self.points, self.t = points, t
         self.pictures: list[np.ndarray] = []
+        self.thickest = 0.032 * min(
+            size
+        )  # of a hot line, so that a child close to the camera stays visible
         self.x0, self.y0, self.scale = self._cut()
 
     @property
@@ -111,13 +165,12 @@ class Clip:
     def _cut(self) -> tuple[float, float, float]:
         """(x0, y0, scale) of one cut for the whole video, so that the movement stays visible."""
         w, h = self.size
-        use = self.points[self.index, :, 2] > SEEN
-        if self.ev.zoom == "legs":
-            use[:, NOT_LEGS] = False
+        frames = np.unique([*self.index, *(g.frame for g in self.ev.ghosts)])
+        use = self.points[frames, :, 2] > SEEN
+        if self.ev.focus is not None:
+            use[:, [k for k in range(b.N_POINTS) if k not in self.ev.focus]] = False
         xy = self.points[..., :2] if self.body is None else self.body.xy
-        more = [xy[self.index][use]] + [r[None, :2] for r in self.ev.rings]
-        for strip in self.ev.strips:
-            more += [strip.start, strip.end]
+        more = [xy[frames][use]] + [r[None, :2] for r in self.ev.rings]
         if self.ev.line is not None:
             more.append(self.ev.line[self.index].reshape(-1, 2))
         xy = np.concatenate(more)
@@ -145,24 +198,42 @@ class Clip:
         out[..., 0] = self.size[0] - out[..., 0]
         return out
 
+    def unit(self, i: int) -> float:
+        """One torso length in pixels of this video, at frame i of the try."""
+        return float(self.body.size[i] * self.scale)
+
     # ------------------------------------------------------------- one picture
     def draw(self, k: int, frame: np.ndarray | None) -> np.ndarray:
-        """Picture k: the child (camera or figure), its heat, and the marks to compare with."""
+        """Picture k: the child (camera or stick figure), what is hot, and the lines to compare with."""
         import cv2
 
         i = int(self.index[k])
-        img = self._figure(i) if frame is None else self._camera(frame)
+        plain = frame is None
+        img = _ground(*self.size).copy() if plain else self._camera(frame)
         if self.body is not None:
-            self._bones(img, i, frame is None)
-            _glow(img, self._heat(i))
+            if plain:  # over a camera picture the child is there already
+                for ghost in self.ev.ghosts:
+                    if ghost.frame <= i:
+                        self._ghost(img, ghost)
+                self._figure(img, i, FIGURE)
+            heat = Heat(*self.size, 0.07 * self.unit(i))
+            for level in self.ev.levels:
+                self._level(img, heat, level, i)
+            now = float(self.t[i])
+            for p in self.ev.places:
+                if p.at_s <= now + 1e-6:
+                    self._spot(heat, p, i)
+            for g in self.ev.glows:
+                self._part(heat, g, i)
+            heat.onto(img)
             self._marks(img, i)
         if self.top:
-            least = 0.45 if frame is None else 0.16
+            least = 0.5 if plain else 0.2
             cv2.multiply(img, _shade(*self.size, least), scale=1 / 255, dst=img)
         return img
 
     def _camera(self, frame: np.ndarray) -> np.ndarray:
-        """The camera picture, a little darker and less colourful so that the heat stands out."""
+        """The camera picture, darker and nearly grey, so that the marks stand out."""
         import cv2
 
         w, h = self.size
@@ -172,150 +243,96 @@ class Clip:
         img = cv2.warpAffine(frame, move, (w, h), borderValue=s.LETTERBOX)
         return cv2.transform(img, _DULL)
 
-    def _figure(self, i: int) -> np.ndarray:
-        """Without a camera picture: a plain body made of the points on a dark ground."""
+    def _figure(self, img: np.ndarray, i: int, bright: float, joints=None) -> None:
+        """The stick figure of the main window for frame i (only `joints`, if given)."""
         import cv2
 
-        w, h = self.size
-        img = _ground(w, h).copy()
-        if self.body is None:
-            return img
-        q = self.place(self.body.xy[i])
-        thick = self.body.size[i] * self.scale
-        ok = np.isfinite(q).all(axis=1) & (self.points[i, :, 2] > SEEN)
-        p = [(int(x * 8), int(y * 8)) if good else None for (x, y), good in zip(q, ok, strict=True)]
-        trunk = [k for k in (b.R_SHOULDER, b.L_SHOULDER, b.L_HIP, b.R_HIP) if p[k]]
-        if len(trunk) == 4:
-            shape = np.array([p[k] for k in trunk], np.int32)
-            cv2.fillPoly(img, [shape], SKIN, cv2.LINE_AA, 3)
-            cv2.polylines(img, [shape], True, SKIN, max(int(thick * 0.2), 2), cv2.LINE_AA, 3)
-        for j, k, wide in _LIMBS:
-            if p[j] and p[k]:
-                cv2.line(img, p[j], p[k], SKIN, max(int(thick * wide), 2), cv2.LINE_AA, 3)
-        if p[b.NECK] and p[b.NOSE]:
-            cv2.circle(img, p[b.NOSE], int(thick * 0.27 * 8), SKIN, -1, cv2.LINE_AA, 3)
-        return img
+        pts = np.zeros((b.N_POINTS, 3), np.float32)
+        pts[:, :2] = np.nan_to_num(self.place(self.body.xy[i]))
+        ok = np.isfinite(self.body.xy[i]).all(axis=1) & (self.points[i, :, 2] > SEEN)
+        if joints is not None:
+            ok[[k for k in range(b.N_POINTS) if k not in joints]] = False
+        pts[:, 2] = ok
+        layer = img.copy()
+        s.draw_skeleton(layer, pts, 1.0, 0.0, 0.0)
+        cv2.addWeighted(layer, bright, img, 1 - bright, 0, dst=img)
 
-    def _bones(self, img: np.ndarray, i: int, plain: bool) -> None:
-        import cv2
+    def _ghost(self, img: np.ndarray, ghost: Ghost) -> None:
+        self._figure(img, ghost.frame, GHOST, ghost.joints)
+        head = [k for k in b.HEAD if self.points[ghost.frame, k, 2] > SEEN]
+        if ghost.name and head:
+            x, y = self.place(self.body.xy[ghost.frame, head]).mean(axis=0)
+            _word(img, x, y - 0.5 * self.unit(ghost.frame), ghost.name, 17, MARK)
 
-        q = self.place(self.body.xy[i])
-        ok = np.isfinite(q).all(axis=1) & (self.points[i, :, 2] > SEEN)
-        colour = PLAIN_BONE if plain else BONE
-        thick = 3 if min(self.size) > 600 else 2
-        for j, k in b.BONES:
-            if ok[j] and ok[k] and j not in b.HEAD and k not in b.HEAD:
-                a, c = ((int(x * 8), int(y * 8)) for x, y in (q[j], q[k]))
-                cv2.line(img, a, c, colour, thick, cv2.LINE_AA, 3)
+    def _whole(self, g: Glow, i: int, joint: int) -> bool:
+        """False for a heel or a toe that lies far from its ankle: a wrong point."""
+        if g.joints not in FOOT.values():
+            return True
+        far = np.linalg.norm(self.body.xy[i, joint] - self.body.xy[i, g.joints[0]])
+        return bool(far <= LONGEST_FOOT * self.body.size[i])
 
-    def _heat(self, i: int) -> np.ndarray:
-        """(h/2, w/2) heat 0..1 of the frame i of the try."""
-        w, h = self.size
-        field = np.zeros(((h + 1) // 2, (w + 1) // 2), np.float32)
-        unit = self.body.size[i] * self.scale / 2  # one torso length in this field
-        for strip in self.ev.strips:
-            self._strip(field, strip, i)
-        now = float(self.t[i])
-        for p in self.ev.places:
-            if p.at_s <= now + 1e-6:
-                self._place_spot(field, p, unit)
-        for g in self.ev.glows:
-            self._part(field, g, i, unit)
-        return field
+    def _spot(self, heat: Heat, p: Place, i: int) -> None:
+        """A mark on the floor where a foot came down."""
+        r = p.size * self.unit(i) * 0.55
+        heat.oval(self.place(p.xy), r, r * 0.38, 0.35 + 0.65 * p.heat)
 
-    def _place_spot(self, field: np.ndarray, p: Place, unit: float) -> None:
-        x, y = self.place(p.xy) / 2
-        _put(field, x, y, p.size * unit, 0.85 * p.heat, 0.45)
-
-    def _strip(self, field: np.ndarray, strip: Strip, i: int) -> None:
-        """The way on the floor from the first to the second place of the feet, as far as it is covered."""
-        import cv2
-
-        grow = float(strip.grow[i])
-        if grow <= 0:
-            return
-        # the feet as they stand on the picture, left to right, and half a foot of room on both sides
-        a, c = (np.sort(self.place(x) / 2, axis=0) for x in (strip.start, strip.end))
-        a, c = (np.column_stack([x[:, 0], np.full(2, x[:, 1].mean())]) for x in (a, c))
-        a, c = (x + np.array([[-1, 0], [1, 0]]) * (0.35 * np.ptp(x[:, 0]) + 3) for x in (a, c))
-        band = np.zeros_like(field)
-        steps = np.linspace(0, grow, max(int(48 * grow), 2) + 1)
-        for u, v in zip(steps, steps[1:], strict=False):
-            near, far = a + (c - a) * u, a + (c - a) * (v + 0.02)
-            shape = np.array([near[0], near[1], far[1], far[0]])
-            heat = 0.12 + (strip.heat - 0.12) * v
-            cv2.fillConvexPoly(band, np.round(shape).astype(np.int32), float(heat))
-        soft = max(float(np.ptp(c[:, 0])) * 0.05, 1.2)
-        np.maximum(field, cv2.GaussianBlur(band, (0, 0), soft), out=field)
-
-    def _part(self, field: np.ndarray, g: Glow, i: int, unit: float) -> None:
-        radius = g.size * unit
+    def _part(self, heat: Heat, g: Glow, i: int) -> None:
+        unit = self.unit(i)
         xy = self.body.xy[:, list(g.joints)]
-        if g.kind == "trail":
+        if g.kind == "trail":  # the way of the joint: thinner the longer ago
             t = self.t
             j = max(int(np.searchsorted(t, t[i] - g.last_s)), int(self.index[0]))
-            way = self.place(xy[j : i + 1, 0]) / 2
-            age = (t[i] - t[j : i + 1]) / max(g.last_s, 1e-3)
-            heat = g.heat[j : i + 1] * (1 - 0.8 * np.clip(age, 0, 1) ** 1.5)
+            way = self.place(xy[j : i + 1, 0])
+            age = np.clip((t[i] - t[j : i + 1]) / max(g.last_s, 1e-3), 0, 1)
+            wide = np.maximum(g.size * unit * (1 - 0.6 * age), 2)
             for k in range(len(way) - 1):
-                _along(field, way[k], way[k + 1], radius, heat[k], heat[k + 1])
-            _put(field, *way[-1], radius * 1.3, heat[-1])
+                heat.line(way[k : k + 2], max(g.heat[k + j], g.heat[k + j + 1]), wide[k])
+            heat.oval(way[-1], wide[-1] * 0.9, wide[-1] * 0.9, g.heat[i])
             return
-        heat = float(g.heat[i])
-        if heat <= 0.02:
-            return
-        now = self.place(xy[i]) / 2
+        now, hot = self.place(xy[i]), float(g.heat[i])
         if g.kind == "limb":
-            _put(field, *now[0], radius, heat)
-            foot = g.joints in FOOT.values()
-            for p, q in zip(now, now[1:], strict=False):
-                if not foot or np.linalg.norm(q - now[0]) <= LONGEST_FOOT * unit:
-                    _along(field, p, q, radius, heat, heat)
-        else:
-            for x, y in now:
-                _put(field, x, y, radius, heat)
+            for k in range(len(now) - 1):
+                if self._whole(g, i, g.joints[k + 1]):
+                    heat.line(now[k : k + 2], hot, min(0.75 * g.size * unit, self.thickest))
+        else:  # the joint itself
+            for at in now:
+                r = min(0.6 * g.size * unit, 1.1 * self.thickest)
+                heat.oval(at, r, r, hot)
 
-    def _marks(self, img: np.ndarray, i: int) -> None:
-        """Rings on the floor and the dashed line: thin and white, on top of the heat."""
+    def _level(self, img: np.ndarray, heat: Heat, level: Level, i: int) -> None:
+        """A dashed line where the joints were, a hot one where they are, and the way between."""
         import cv2
 
-        for x, y, r in self.ev.rings:
-            cx, cy = self.place(np.array([x, y]))
-            size = (int(r * self.scale * 8), int(r * self.scale * 0.45 * 8))
-            for colour, thick in ((s.SHADOW, 4), (s.TEXT, 2)):
-                cv2.ellipse(
-                    img, (int(cx * 8), int(cy * 8)), size, 0, 0, 360, colour, thick, cv2.LINE_AA, 3
-                )
+        joints = list(level.joints)
+        was = self.place(self.body.xy[level.frame, joints]).mean(axis=0)
+        now = self.place(self.body.xy[i, joints]).mean(axis=0)
+        if not (np.isfinite(was).all() and np.isfinite(now).all()):
+            return
+        half = 0.62 * self.unit(i)
+        _dashes(img, (now[0] - half, was[1]), (now[0] + half, was[1]), MARK)
+        if now[1] - was[1] > 3:
+            x = now[0] + half
+            ends = [tuple(_fixed((x, y))) for y in (was[1], now[1])]
+            cv2.line(img, *ends, MARK, 1, cv2.LINE_AA, 3)
+            heat.line([(now[0] - half, now[1]), (now[0] + half, now[1])], level.heat[i], 3)
+
+    def _marks(self, img: np.ndarray, i: int) -> None:
+        """The dashed line to compare with, on top of everything."""
+
         if self.ev.line is not None and np.isfinite(self.ev.line[i]).all():
-            p, q = self.place(self.ev.line[i])
-            n = max(int(np.linalg.norm(q - p) / 14), 1)
-            for k in range(n):
-                a, c = (p + (q - p) * u for u in (k / n, (k + 0.55) / n))
-                ends = [(int(x * 8), int(y * 8)) for x, y in (a, c)]
-                cv2.line(img, *ends, s.SHADOW, 4, cv2.LINE_AA, 3)
-                cv2.line(img, *ends, s.TEXT, 2, cv2.LINE_AA, 3)
+            _dashes(img, *self.place(self.ev.line[i]), MARK)
 
 
-NOT_LEGS = [*b.HEAD, b.NECK, *range(b.R_SHOULDER, b.L_WRIST + 1)]
-SKIN = s._mix(
-    s.RAISED, s.LINE, 0.9
-)  # the plain body, and the lines in it and over a camera picture
-PLAIN_BONE, BONE = s._mix(s.LINE, s.DIM, 0.75), s._mix(s.DIM, s.TEXT, 0.3)
-_LIMBS = (  # (from, to, thickness in torso lengths) of the plain body
-    (b.R_SHOULDER, b.R_ELBOW, 0.17),
-    (b.R_ELBOW, b.R_WRIST, 0.14),
-    (b.L_SHOULDER, b.L_ELBOW, 0.17),
-    (b.L_ELBOW, b.L_WRIST, 0.14),
-    (b.R_HIP, b.R_KNEE, 0.24),
-    (b.R_KNEE, b.R_ANKLE, 0.18),
-    (b.L_HIP, b.L_KNEE, 0.24),
-    (b.L_KNEE, b.L_ANKLE, 0.18),
-    (b.R_HEEL, b.R_BIG_TOE, 0.13),
-    (b.L_HEEL, b.L_BIG_TOE, 0.13),
-    (b.NECK, b.NOSE, 0.16),
-)
-_GREY = np.array([[0.114, 0.587, 0.299]] * 3)
-_DULL = 0.8 * (0.65 * np.eye(3) + 0.35 * _GREY)  # a third of the way to grey, and darker
+def _dashes(img: np.ndarray, p, q, colour) -> None:
+    """A dashed line from p to q, on a dark one so that it reads on any picture."""
+    import cv2
+
+    p, q = np.asarray(p, np.float64), np.asarray(q, np.float64)
+    n = max(int(np.linalg.norm(q - p) / 13), 1)
+    cv2.line(img, *(tuple(_fixed(v)) for v in (p, q)), s.SHADOW, 3, cv2.LINE_AA, 3)
+    for k in range(n):
+        ends = [tuple(_fixed(p + (q - p) * u)) for u in ((k + 0.1) / n, (k + 0.65) / n)]
+        cv2.line(img, *ends, colour, 1, cv2.LINE_AA, 3)
 
 
 @lru_cache(maxsize=8)
@@ -331,22 +348,10 @@ def _shade(w: int, h: int, least: float) -> np.ndarray:
     """How bright every row stays (0..255): down to `least` at the top and the bottom, where the question
     and the answer stand."""
     y = np.arange(h, dtype=np.float32)
-    clear = np.clip(np.minimum((y - TOP_H + 10) / 36, (h - 1 - y - FOOT_H + 8) / 34), 0, 1)
+    low = FOOT_H + BAND_H
+    clear = np.clip(np.minimum((y - TOP_H + 12) / 34, (h - 1 - y - low + 14) / 34), 0, 1)
     gain = least + (1 - least) * clear * clear * (3 - 2 * clear)
     return np.broadcast_to(np.round(gain * 255).astype(np.uint8)[:, None, None], (h, w, 3)).copy()
-
-
-def _glow(img: np.ndarray, field: np.ndarray) -> None:
-    """Lay the heat over the picture: cold spots thin, hot ones nearly solid."""
-    import cv2
-
-    if field.max() <= 0.02:
-        return
-    h, w = img.shape[:2]
-    heat = cv2.resize(field, (w, h), interpolation=cv2.INTER_LINEAR)
-    colour = heat_colours()[np.round(heat * 255).astype(np.uint8)]
-    solid = np.clip(heat * 2.2, 0, 0.88)
-    img[:] = cv2.blendLinear(img, colour, 1 - solid, solid)
 
 
 # ---------------------------------------------------------------------- all pictures

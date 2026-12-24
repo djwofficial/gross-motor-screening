@@ -9,7 +9,7 @@ import pytest
 from app import landing
 from app.demo import DemoRunner, _measured, _saved_result
 from app.main import picture_side, score_try
-from app.observe import FAR
+from app.observe import BALANCED
 from common import body25 as b
 from common.format import Try, make_fake_try
 from features.clues import compute, timeline
@@ -100,5 +100,5 @@ def test_the_label_uses_it_too_live_and_from_a_saved_try(tmp_path):
     path = tmp_path / "x.json"
     meta = {"width": WIDTH, "height": 720}
     path.write_text(json.dumps({"meta": meta, "points25": points.tolist(), "t": t.tolist()}))
-    want = _measured(3, points, t, WIDTH)[FAR]
-    assert _saved_result(path, 0, 3, "L")[FAR] == pytest.approx(want, abs=1e-3)
+    want = _measured(3, points, t, WIDTH)[BALANCED]
+    assert _saved_result(path, 0, 3, "L")[BALANCED] == pytest.approx(want, abs=1e-3)

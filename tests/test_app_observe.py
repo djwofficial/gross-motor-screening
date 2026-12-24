@@ -5,7 +5,6 @@ import pytest
 from app.observe import (
     ARM_SWING,
     EXTRA,
-    FAR,
     FOOT_DOWNS,
     FOOT_UP,
     KNEE_BEND,
@@ -30,7 +29,7 @@ def by_item(task, clues):
 def test_every_sheet_question_is_there_in_sheet_order():
     assert [r.item for r in RULES[1]] == ["1.1", "1.2", "1.4", "1.5"]  # 1.3 is off the card
     assert [r.item for r in RULES[2]] == [f"2.{i}" for i in range(1, 6)]
-    assert [r.item for r in RULES[3]] == ["3.1a", "3.swing", "3.3", "3.4", "3.6", "3.7", "3.8"]
+    assert [r.item for r in RULES[3]] == ["3.1a", "3.swing", "3.3", "3.4", "3.6", "3.8"]
     for task in (1, 2, 3):
         assert [o.item for o in observe(task, {})] == [r.item for r in RULES[task]]
 
@@ -89,14 +88,11 @@ def test_the_knee_row_is_as_sure_as_the_chance_says(chance, answer, sure):
     assert (knees.answer, knees.sure) == (answer, sure)
 
 
-@pytest.mark.parametrize("item,clue", [("3.3", TOOK_OFF), ("3.7", FAR)])
-def test_two_questions_are_never_sure_of_a_no(item, clue):
-    """3.3: it was too often wrong. 3.7: not checked on our webcam."""
-    assert by_item(3, {clue: 0.95})[item].sure is True
-    assert (by_item(3, {clue: 0.02})[item].answer, by_item(3, {clue: 0.02})[item].sure) == (
-        False,
-        False,
-    )
+def test_the_take_off_is_never_sure_of_a_no():
+    """It was too often wrong."""
+    assert by_item(3, {TOOK_OFF: 0.95})["3.3"].sure is True
+    no = by_item(3, {TOOK_OFF: 0.02})["3.3"]
+    assert (no.answer, no.sure) == (False, False)
 
 
 def test_a_touch_and_a_stop_between_hops_are_sure_both_ways():

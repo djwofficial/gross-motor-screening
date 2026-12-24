@@ -50,6 +50,7 @@ LEG = {
     "L": (b.L_HIP, b.L_KNEE, b.L_ANKLE, b.L_BIG_TOE),
 }
 FOOT = {"R": (b.R_ANKLE, b.R_HEEL, b.R_BIG_TOE), "L": (b.L_ANKLE, b.L_HEEL, b.L_BIG_TOE)}
+LOWER = (b.R_HIP, b.L_HIP, b.R_KNEE, b.L_KNEE, *b.RIGHT_FOOT, *b.LEFT_FOOT)
 HANDS = ((b.R_SHOULDER, b.R_ELBOW, b.R_WRIST), (b.L_SHOULDER, b.L_ELBOW, b.L_WRIST))
 
 
@@ -76,13 +77,30 @@ class Place:
 
 
 @dataclass
-class Strip:
-    """The way on the floor between two pairs of feet; grow: how much of it is covered per frame."""
+class Ghost:
+    """The pose of one moment, drawn faintly from then on, to compare the child with."""
 
-    start: np.ndarray  # (2, 2) right and left foot
-    end: np.ndarray
-    grow: np.ndarray
-    heat: float  # at the far end; it starts cold
+    frame: int
+    joints: tuple[int, ...] | None = None  # None: the whole body
+    name: str = ""  # a word at its head, such as the number of a jump
+
+
+@dataclass
+class Level:
+    """A height to compare with: a dashed line where the joints were at `frame`, a solid one where
+    they are now."""
+
+    joints: tuple[int, ...]
+    frame: int
+    heat: np.ndarray
+
+
+@dataclass
+class Lane:
+    """One row of the time strip under a video: the frames in which something was the case."""
+
+    name: str
+    on: np.ndarray
 
 
 @dataclass
@@ -93,13 +111,18 @@ class Evidence:
     about: str = ""
     glows: list[Glow] = field(default_factory=list)
     places: list[Place] = field(default_factory=list)
-    strips: list[Strip] = field(default_factory=list)
-    rings: list[np.ndarray] = field(default_factory=list)  # places to compare with, (x, y, radius)
+    rings: list[np.ndarray] = field(
+        default_factory=list
+    )  # places on the floor that stay in the picture, (x, y, radius)
     line: np.ndarray | None = None  # (T, 2, 2) a dashed line to compare with
+    ghosts: list[Ghost] = field(default_factory=list)
+    levels: list[Level] = field(default_factory=list)
+    lanes: list[Lane] = field(default_factory=list)  # instead of the bar: what was the case when
+    gap: tuple[float, float] | None = None  # two moments on the lanes, and the time between them
     gauge: np.ndarray | None = None  # (T,) 0..1
     tick: float | None = None
     said: list[str] | None = None  # the number in words, per frame
-    zoom: str = "body"  # "legs": only from the hips down
+    focus: tuple[int, ...] | None = None  # the video is cut out around these joints (None: all)
     longest_s: float = LONGEST_S
 
 
@@ -168,7 +191,7 @@ def _foot_up(body: Body, e: Evidence) -> None:
     e.start_s, e.end_s = s0 - 0.4, s1 + 0.4
     e.gauge, e.tick = _clip(up / full), 3.0 / full
     heat = np.where(t <= s1 + 1e-6, e.gauge, 0)
-    e.glows = [Glow("limb", LEG[foot][1:], heat, 0.2), Glow("spot", (LEG[foot][2],), heat, 0.34)]
+    e.glows = [Glow("limb", LEG[foot][1:], heat, 0.2), Glow("spot", (LEG[foot][2],), heat, 0.16)]
     e.said = [f"{v:.1f} s" for v in up]
 
 
@@ -264,7 +287,7 @@ def _tipped(body: Body, e: Evidence) -> None:
     full = 1.75 * limit
     e.start_s, e.end_s = top - 1.1, top + 1.1
     e.gauge, e.tick = _clip(off / full), limit / full
-    e.glows = [Glow("limb", (b.MID_HIP, b.NECK), e.gauge, 0.24)]
+    e.glows = [Glow("limb", (b.MID_HIP, b.NECK), e.gauge, 0.16)]
     way = np.array([np.sin(np.radians(usual)), -np.cos(np.radians(usual))])
     hip = body.xy[:, b.MID_HIP]
     e.line = np.stack([hip, hip + way * (1.25 * body.size)[:, None]], axis=1)
@@ -406,7 +429,10 @@ def _feet(body: Body) -> tuple[np.ndarray, tuple[float, float] | None]:
 
 
 def _knees_bent(body: Body, e: Evidence) -> None:
-    e.about = "Each knee gets hotter the more its leg folds in the second before the take-off."
+    e.about = (
+        "The legs and knees get hotter the more they fold in the second before the take-off. "
+        "The dashed line is where the hips were while standing, the faint legs too."
+    )
     when = swing.jump(body.points, body.t)
     if when is None:
         return
@@ -420,7 +446,13 @@ def _knees_bent(body: Body, e: Evidence) -> None:
     e.gauge = _clip(fold.mean(axis=1) / 0.45)
     for k, leg in enumerate((LEG["R"], LEG["L"])):
         heat = _clip(fold[:, k] / 0.45)
-        e.glows += [Glow("limb", leg[:3], 0.75 * heat, 0.16), Glow("spot", (leg[1],), heat, 0.42)]
+        e.glows += [Glow("limb", leg[:3], heat, 0.16), Glow("spot", (leg[1],), heat, 0.2)]
+    before = np.flatnonzero(_part(body.t, e.start_s, off))
+    tall = int(before[np.argmax(np.nan_to_num(long[before].mean(axis=1)))])  # standing straight
+    hips = (b.R_HIP, b.L_HIP)
+    e.ghosts = [Ghost(tall, (*LEG["R"][:3], *LEG["L"][:3]))]
+    e.focus = (*LOWER, b.NECK, b.R_SHOULDER, b.L_SHOULDER)  # the arms may leave the picture
+    e.levels = [Level(hips, tall, e.gauge)]
     e.said = [f"legs folded {max(v, 0):.0%}" for v in fold.mean(axis=1)]
 
 
@@ -446,8 +478,11 @@ def _arms_swung(body: Body, e: Evidence) -> None:
             reach[i, k] = max(way, reach[i - 1, k] if i > first else 0.0)
         reach[t > when[1], k] = reach[part, k].max()
         now = np.linalg.norm(hand - hand[first], axis=1) / length
-        e.glows.append(Glow("trail", (wrist,), _clip(now / 1.5), 0.17, 9.0))
-        e.glows.append(Glow("limb", (elbow, wrist), _clip(now / 1.5), 0.13))
+        e.glows.append(Glow("trail", (wrist,), _clip(now / 1.5), 0.1, 9.0))
+        e.glows.append(Glow("limb", (shoulder, elbow, wrist), _clip(now / 1.5), 0.13))
+        if k == 0:  # where the arms started
+            arms = tuple(j for arm in HANDS for j in arm)
+            e.ghosts = [Ghost(first, arms)]
     both = reach.min(axis=1)  # the arm that moves less counts: both have to swing
     e.gauge = _clip(both / 1.5)
     e.said = [f"hands moved {v:.1f} arm lengths" for v in both]
@@ -455,11 +490,11 @@ def _arms_swung(body: Body, e: Evidence) -> None:
 
 def _feet_together(body: Body, e: Evidence, off: bool) -> None:
     """3.3 (off: the take-off) and 3.4 (the landing): when does each foot leave, or reach, its place?"""
-    e.zoom = "legs"
+    e.focus = LOWER
     e.about = (
-        "A foot gets hot when it leaves its place (ring). Both hot at once: they left together."
+        "A foot gets hot when it leaves its place. Both hot at once: they left together."
         if off
-        else "A foot gets hot when it reaches its landing place (ring). Both hot at once: together."
+        else "A foot gets hot when it reaches its landing place. Both hot at once: together."
     )
     feet, when = _feet(body)
     if when is None:
@@ -484,6 +519,11 @@ def _feet_together(body: Body, e: Evidence, off: bool) -> None:
     if np.isfinite(times).all():
         gap, late = abs(times[0] - times[1]), max(times)
         e.said = [f"{gap:.2f} s apart" if s >= late - 1e-6 else "" for s in t]
+        e.gap = (min(times), late)
+        e.lanes = [  # on the floor: before it left its place, or after it reached it
+            Lane(name, (t < at) if off else (t >= at))
+            for name, at in zip(("Right", "Left"), times, strict=True)
+        ]
 
 
 def _ring(body: Body, side: str, when: np.ndarray) -> np.ndarray:
@@ -493,7 +533,7 @@ def _ring(body: Body, side: str, when: np.ndarray) -> np.ndarray:
 
 
 def _balanced(body: Body, e: Evidence) -> None:
-    e.about = "The feet get hotter the further they move away from where the child landed (rings)."
+    e.about = "The feet get hotter the further they move away from where the child landed."
     feet, when = _feet(body)
     if when is None:
         return
@@ -508,33 +548,10 @@ def _balanced(body: Body, e: Evidence) -> None:
         heat = _clip(away[:, k] / 0.8)
         e.glows += [
             Glow("limb", FOOT[side], heat, 0.26),
-            Glow("trail", (FOOT[side][0],), heat, 0.2, 9.0),
+            Glow("trail", (FOOT[side][0],), heat, 0.08, 9.0),
         ]
         e.rings.append(_ring(body, side, rest))
     e.said = [f"feet moved {v:.1f} torso lengths" for v in away.max(axis=1)]
-
-
-def _far(body: Body, e: Evidence, size: float) -> None:
-    e.about = (
-        "The way on the floor from the take-off (rings) to the landing. A longer way is hotter."
-    )
-    _feet_xy, when = _feet(body)
-    if when is None:
-        return
-    t, (off, land) = body.t, when
-    e.start_s, e.end_s = off - 0.3, land + 0.45
-    stood, landed = _part(t, off - 0.6, off - 0.05), _part(t, land + 0.1, land + 0.6)
-    start = np.stack([body.at(FOOT[s], stood) for s in "RL"])
-    end = np.stack([body.at(FOOT[s], landed) for s in "RL"])
-    if not (np.isfinite(start).all() and np.isfinite(end).all()):
-        return
-    grow = np.clip((t - off) / max(land - off, 1e-3), 0, 1)
-    full = 2.5  # torso lengths; the middle jump of group B, front camera, is 1.8 (heat_scales.py)
-    e.gauge = _clip(grow * size / full)
-    e.strips = [Strip(start, end, grow, float(min(size / full, 1.0)))]
-    e.rings = [_ring(body, s, stood) for s in "RL"]
-    e.glows = [Glow("limb", FOOT[s], np.where(t >= off, e.gauge, 0), 0.2) for s in "RL"]
-    e.said = [f"{v:.2f} torso lengths" for v in grow * size]
 
 
 def _count_jumps(body: Body, e: Evidence, more: bool) -> None:
@@ -556,10 +573,15 @@ def _count_jumps(body: Body, e: Evidence, more: bool) -> None:
     if airs and len(counted) < 2:
         counted = [max(airs, key=lambda a: a[3])]
     count, flying = np.zeros(len(t), int), np.zeros(len(t))
-    for start, end, _rise, _way in counted:
+    low = np.nanmin(feet[:, :, 0, 1], axis=1)  # the lower ankle: both feet are at least this high
+    for k, (start, end, _rise, _way) in enumerate(counted):
         count += t >= end - 1e-6
         now = (t >= start) & (t <= end)
         flying[now] = np.sin(np.pi * np.clip((t[now] - start) / max(end - start, 1e-3), 0.12, 0.88))
+        i, j = np.flatnonzero(now)[[0, -1]]  # highest above the line from take-off to landing
+        over = low[i : j + 1] - np.interp(t[i : j + 1], [t[i], t[j]], [low[i], low[j]])
+        e.ghosts.append(Ghost(int(i + np.argmax(np.nan_to_num(over))), None, str(k + 1)))
+    e.lanes = [Lane("In the air", flying > 0)]
     e.said = [f"{n} jump{'' if n == 1 else 's'}" for n in count]
     e.gauge = _clip(count / 3)
     if not counted:
@@ -608,9 +630,7 @@ def evidence(task: int, points: np.ndarray, t: np.ndarray, clues: dict) -> list[
             continue
         with np.errstate(all="ignore"), warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)  # points that are missing give NaN
-            if seen.item == "3.7":
-                _far(body, e, float(clues["jump_size"]))
-            elif seen.item == "3.8":
+            if seen.item == "3.8":
                 _count_jumps(body, e, clues[MORE_JUMPS] >= 0.5)
             else:
                 MAKERS[seen.item](body, e)

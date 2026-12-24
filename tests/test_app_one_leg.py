@@ -159,7 +159,7 @@ def test_the_result_card_says_whether_the_arms_waved_and_the_body_tipped(tmp_pat
             rows = {s.label: s for s in screen._result_stats(r)}
             assert "Standing foot moved" not in rows  # off the card since 2026-12-22
             assert rows["Body clearly tipped"].answer is tipped, name
-            assert rows["Arms waved to keep balance"].answer is waved, name
+            assert rows["Arms waved a lot"].answer is waved, name
 
 
 RIGHT, LEFT = [b.R_KNEE, *b.RIGHT_FOOT], [b.L_KNEE, *b.LEFT_FOOT]

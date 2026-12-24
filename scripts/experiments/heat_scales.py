@@ -3,8 +3,8 @@
     python -m scripts.experiments.heat_scales
 
 The heat scales are a choice. This prints, per question, the highest value of the bar in the video: the
-10%, 50% and 90% point of the clips with a YES and with a NO. A scale is useful when the two differ. It
-also prints the jump sizes, for the scale of the distance. Nothing is learned here and nothing is saved."""
+10%, 50% and 90% point of the clips with a YES and with a NO. A scale is useful when the two differ.
+Nothing is learned here and nothing is saved."""
 
 from __future__ import annotations
 
@@ -32,8 +32,6 @@ def _bars(names: list[str]) -> list[tuple[str, str, float]]:
             except ValueError:  # no torso in the clip
                 continue
             clues |= _measured(task, tr.points, tr.t, tr.meta["width"])
-            if task == 3:
-                out.append(("jump size", "all", clues["jump_size"]))
             for e in evidence(task, tr.points, tr.t, clues):
                 if e.gauge is not None:
                     part = (tr.t >= e.start_s) & (tr.t <= e.end_s)

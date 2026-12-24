@@ -129,16 +129,28 @@ def test_the_knees_glow_before_the_jump_and_not_in_the_air():
     assert e.start_s < off < e.end_s
 
 
-def test_the_distance_grows_on_the_floor_from_the_take_off_to_the_landing():
+def test_the_feet_of_a_jump_get_a_time_strip_and_the_jumps_a_ghost():
     points, t = crouch_jump()
-    clues = card(3, points, t)
-    e = videos(3, points, t)["3.7"]
-    (strip,) = e.strips
+    found = videos(3, points, t)
     flight = _air(points, t)[0]
-    assert strip.grow[t <= flight["start_s"] - 0.1].max() == 0 and strip.grow[-1] == 1
-    assert np.all(np.diff(strip.grow) >= 0)
-    assert e.said[-1] == f"{clues['jump_size']:.2f} torso lengths"  # as on the card
-    assert np.linalg.norm(strip.end - strip.start, axis=1).min() > 20  # pixels
+    for item, moment in (("3.3", flight["start_s"]), ("3.4", flight["end_s"])):
+        e = found[item]
+        assert [lane.name for lane in e.lanes] == ["Right", "Left"] and e.gauge is None
+        assert e.start_s < e.gap[0] <= e.gap[1] < e.end_s and abs(e.gap[1] - moment) < 0.3
+        for lane in e.lanes:  # on the floor before the take-off, and again after the landing
+            changes = np.flatnonzero(np.diff(lane.on.astype(int)))
+            assert len(changes) == 1 and bool(lane.on[0]) == (item == "3.3")
+    e = found["3.8"]
+    (air,) = e.lanes
+    in_air = t[air.on]
+    assert flight["start_s"] <= in_air[0] and in_air[-1] <= flight["end_s"] + 1e-6
+    (ghost,) = e.ghosts  # the highest moment of the one jump, with its number
+    assert ghost.name == "1" and air.on[ghost.frame] and ghost.joints is None
+    knees = found["3.1a"]
+    (level,) = knees.levels  # the hips against where they were while standing
+    assert knees.ghosts[0].frame == level.frame and t[level.frame] < flight["start_s"]
+    hips = points[:, [b.R_HIP, b.L_HIP], 1].mean(axis=1)
+    assert hips[level.frame] < hips[int(np.argmax(knees.gauge))]  # y grows downwards: they sank
 
 
 def test_the_heat_does_not_depend_on_the_size_or_the_place_on_the_picture():
@@ -184,12 +196,16 @@ def test_a_clip_holds_only_real_frames_of_its_moment():
 
 def test_the_picture_is_mirrored_and_the_heat_is_on_the_joint():
     clip = clip_of(1, "1.1")
-    glow = clip.ev.glows[1]
+    glow = clip.ev.glows[0]  # the line along the raised leg
     warm = int(np.argmax(glow.heat[clip.index]))
-    i, foot = clip.index[warm], glow.joints[0]
+    i, foot = clip.index[warm], glow.joints[1]
     x, y = clip.place(clip.body.xy[i, foot])
-    field = clip._heat(i)
-    assert field[int(y / 2), int(x / 2)] > 0.9 * glow.heat[i] > 0.5
+    heat = label_clips.Heat(*clip.size, 3.0)
+    clip._part(heat, glow, i)
+    assert (
+        heat.value[int(y), int(x)] >= 0.9 * 255 * glow.heat[i] > 100
+        and heat.cover[int(y), int(x)] > 200
+    )
     right, left = clip.place(clip.body.xy[i, [b.R_SHOULDER, b.L_SHOULDER]])[:, 0]
     raw = clip.body.xy[i, [b.R_SHOULDER, b.L_SHOULDER], 0]
     assert (right < left) != (raw[0] < raw[1])  # as in a mirror
@@ -212,7 +228,7 @@ def write_video(path, frames):
 
 
 def test_the_camera_picture_is_used_when_there_is_one(tmp_path):
-    clip, plain = clip_of(3, "3.7"), clip_of(3, "3.7")
+    clip, plain = clip_of(3, "3.8"), clip_of(3, "3.8")
     n = len(clip.t)
     write_video(tmp_path / "green.mp4", [np.full((1080, 1920, 3), (40, 200, 40), np.uint8)] * n)
     label_clips.fill([clip], n, tmp_path / "green.mp4", lambda: False)
@@ -220,13 +236,13 @@ def test_the_camera_picture_is_used_when_there_is_one(tmp_path):
     assert clip.ready and middle[1] > 1.5 * middle[0]  # the green room is there
     write_video(tmp_path / "black.mp4", [np.zeros((1080, 1920, 3), np.uint8)] * n)
     label_clips.fill([plain], n, tmp_path / "black.mp4", lambda: False)
-    figure = clip_of(3, "3.7")
+    figure = clip_of(3, "3.8")
     label_clips.fill([figure], n, None, lambda: False)
     assert all(np.array_equal(p, q) for p, q in zip(plain.pictures, figure.pictures, strict=True))
 
 
 def test_no_side_of_the_video_stays_empty_beside_the_camera_picture():
-    clip = clip_of(3, "3.7")
+    clip = clip_of(3, "3.8")
     wide = clip.size[0] / clip.scale
     clip.x0 = -300.0
     clip.fit(int(wide) + 500)
@@ -329,13 +345,13 @@ def test_one_video_big_by_key_and_by_click_and_back(runner):
     view = runner.label_view
     press(runner, "6")
     texts = draw(runner).texts
-    assert view.big == 5 and any(x.startswith("The way on the floor") for x in texts)
-    assert "VIDEO 6 OF 7" in labels(runner)
+    assert view.big == 5 and any(x.startswith("Both feet glow") for x in texts)
+    assert "VIDEO 6 OF 6" in labels(runner)
     assert view.attempt.large[1].size == label_screen.stage()[2:]
     press(runner, "D")
-    assert view.big == 6
-    press(runner, "D")
     assert view.big == 0  # round and round
+    press(runner, "D")
+    assert view.big == 1
     press(runner, "ESC")
     assert view.big is None and runner.label_view is view
 
@@ -349,9 +365,9 @@ def test_one_video_big_by_key_and_by_click_and_back(runner):
         assert len(clicks) == 1
         screen._dispatch_click(runner, clicks.pop())
 
-    click(label_screen.grid(7)[2])
+    click(label_screen.grid(6)[2])
     assert view.big == 2
-    click(label_screen._list_rows(7)[4])  # the list next to the big video
+    click(label_screen._list_rows(6)[4])  # the list next to the big video
     assert view.big == 4
     click(label_screen.stage())
     assert view.big is None
@@ -360,7 +376,7 @@ def test_one_video_big_by_key_and_by_click_and_back(runner):
 
 
 @pytest.mark.parametrize("size", [(1280, 720), (1504, 944), (1920, 1080)])
-@pytest.mark.parametrize("n", [4, 5, 7])
+@pytest.mark.parametrize("n", [4, 5, 6])
 def test_the_videos_fill_the_window_without_touching(size, n):
     old = screen.W, screen.H
     screen.set_size(*size)
