@@ -52,6 +52,17 @@ pip install --no-deps rtmlib==0.0.16
 python -m live.gesture --download
 ```
 
+**Windows without an NVIDIA GPU, CPU** (enough for all the results below)
+
+```bat
+py -3.12 -m venv .venv
+.venv\Scripts\activate
+findstr /v /b "onnxruntime" requirements.txt > %TEMP%\requirements-cpu.txt
+pip install -r %TEMP%\requirements-cpu.txt -r requirements-dev.txt onnxruntime==1.31.1
+pip install --no-deps rtmlib==0.0.16
+python -m live.gesture --download
+```
+
 `live.gesture --download` fetches the hand model once. Without it, a raised hand starts the
 recording instead of an open palm.
 
@@ -89,7 +100,7 @@ Saved tries go to `~/Desktop/gross-motor-output` unless `--out` says otherwise.
 ## Dataset and training
 
 Get `B_skel.zip` (CC0) from GigaDB, doi [10.5524/102382](https://doi.org/10.5524/102382), and put
-it in `data/raw/` without unzipping it.
+it in `data/raw/` without unzipping it. The zip is not in this repo.
 
 ```bash
 python scripts/summarize_group_B.py
@@ -99,7 +110,115 @@ python -m model.train_rf --table runs/clue_table.csv --task 1 --save
 python -m eval.report --table runs/clue_table.csv
 ```
 
-Training splits by child, never by file or attempt.
+Training splits by child, never by file or attempt. `--save` replaces `models/task1_rf.joblib`; it
+is not needed for the results below. The clue table has 3,356 rows: 3 of the 3,359 files have fewer
+than 30 frames and are left out.
+
+## Results
+
+All numbers are on group B, 5-fold cross-validation split by child: a child is never in train and test
+at the same time. Labels are the expert scores of the dataset. Make `runs/clue_table.csv` first (see
+above). There are two kinds of kappa here, so compare a kappa only with one of the same kind:
+
+- **quadratic**: weighted, Bad called Perfect costs more than Bad called Good. Printed by
+  `model.train_rf` and `eval.report`.
+- **plain**: unweighted, every mistake costs the same. Used in the task 3 cleaning study.
+- `scripts/compare_models.py` prints both.
+
+### Random forest against simpler and other models
+
+```bash
+python scripts/compare_models.py --table runs/clue_table.csv   # about 7 minutes
+```
+
+Macro-F1, mean over the 5 folds and seeds 0 to 4 (± sd over the folds). Default settings, not tuned.
+
+| Model | Task 1, stand | Task 2, hop | Task 3, jump |
+|---|---|---|---|
+| Always guessing the most common score | 0.185 ± 0.017 | 0.203 ± 0.033 | 0.260 ± 0.023 |
+| One-clue rule | 0.587 ± 0.089 | 0.611 ± 0.036 | 0.514 ± 0.030 |
+| Logistic regression | 0.623 ± 0.075 | 0.664 ± 0.052 | 0.543 ± 0.054 |
+| SVM (RBF) | 0.646 ± 0.074 | 0.668 ± 0.040 | 0.520 ± 0.048 |
+| Gradient boosting | 0.628 ± 0.060 | 0.648 ± 0.040 | 0.558 ± 0.027 |
+| **Random forest** | 0.646 ± 0.058 | 0.678 ± 0.013 | 0.558 ± 0.056 |
+
+The one-clue rule is a decision tree of depth 2 on `one_foot_s`, `hops` or `jump_size`. The forest is
+equal to the SVM on task 1 and to gradient boosting on task 3.
+
+Random forest in more detail. TPR = share of the Bad files that the model calls Bad; TNR = share of the
+Good and Perfect files that it does not call Bad.
+
+| Task | Files | Children | Kappa (quadratic) | Kappa (plain) | TPR Bad | TNR Bad |
+|---|---|---|---|---|---|---|
+| 1 stand | 1,205 | 98 | 0.614 | 0.477 | 0.654 | 0.913 |
+| 2 hop | 1,055 | 96 | 0.709 | 0.543 | 0.805 | 0.846 |
+| 3 jump | 1,096 | 103 | 0.528 | 0.360 | 0.717 | 0.885 |
+
+Confusion matrices of the random forest, share of each expert score (the script prints them for all six
+models):
+
+| Task | Expert | called Bad | called Good | called Perfect |
+|---|---|---|---|---|
+| 1 stand | Bad | 0.654 | 0.291 | 0.055 |
+| | Good | 0.147 | 0.617 | 0.236 |
+| | Perfect | 0.029 | 0.231 | 0.740 |
+| 2 hop | Bad | 0.805 | 0.169 | 0.027 |
+| | Good | 0.244 | 0.531 | 0.224 |
+| | Perfect | 0.076 | 0.187 | 0.737 |
+| 3 jump | Bad | 0.717 | 0.152 | 0.131 |
+| | Good | 0.215 | 0.295 | 0.490 |
+| | Perfect | 0.085 | 0.174 | 0.742 |
+
+### Why we split by child
+
+Same command. With files split at random, the same child is in train and test and the forest looks better
+than it is:
+
+| Random forest | Task 1 | Task 2 | Task 3 |
+|---|---|---|---|
+| Macro-F1, split by child | 0.646 | 0.678 | 0.558 |
+| Macro-F1, files split at random | 0.696 | 0.713 | 0.654 |
+| Kappa (quadratic), split by child | 0.614 | 0.709 | 0.528 |
+| Kappa (quadratic), files split at random | 0.658 | 0.734 | 0.614 |
+
+### Task 3: cleaning the training data
+
+```bash
+python scripts/experiments/t3_final_compare.py --out runs/t3_final
+```
+
+Without `--out` the script replaces the report in `reports/` and `models/task3_rf_v1.joblib`. Every
+version is tested on all 1,096 files with the original expert labels: 10 repeats of 5 folds by child,
+forest seeds 1 to 5. The range comes from drawing the children again (bootstrap). **Kappa here is
+plain.**
+
+| Training data | Files | Macro-F1 | Change (95% range) | Kappa (plain) | AUC for Bad |
+|---|---|---|---|---|---|
+| R0: all files | 1,096 | 0.557 | | 0.361 | 0.874 |
+| F4: without lifted clips | 1,060 | 0.560 | +0.004 (-0.005 to +0.012) | 0.363 | 0.880 |
+| V1: F4 + slow clips corrected | 1,060 | 0.567 | +0.010 (-0.003 to +0.027) | 0.376 | 0.879 |
+| V1L: V1 without 17 label errors | 1,009 | 0.567 | +0.010 (-0.005 to +0.029) | 0.375 | 0.879 |
+| M1: without filter 1 | 862 | 0.559 | +0.002 (-0.006 to +0.012) | 0.360 | 0.876 |
+
+Every range includes 0, so the gain from cleaning is small and not certain. Full report:
+[t3_final_compare_2026-12-20.txt](reports/t3_final_compare_2026-12-20.txt). The other files in
+`reports/` are what the script reads: the filter lists, the review answers and the runs of two earlier
+studies that it checks itself against.
+
+Three more task 3 studies started from V1: [other models, tuned](reports/t3_model_search.txt),
+[clues from the child's other attempts](reports/t3_child_context.txt) and
+[fewer clues](reports/t3_fewer_clues.txt). None of them passed the rule that was fixed before the run,
+so nothing was changed. These reports are from December 2026 and were not run again for this README. All
+experiments: [scripts/experiments/README.md](scripts/experiments/README.md).
+
+### Which model files the app uses
+
+| File | Status |
+|---|---|
+| `models/task1_rf.joblib` | Used by the app. Trained on 2026-11-21 and not trained again after the task 1 clues changed on 2026-12-23, so the task 1 results above are for a forest trained on the new clues, not for this file. |
+| `models/task2_rf.joblib` | Used by the app. |
+| `models/task3_rf.joblib` | Used by the app. Trained on all files (R0). |
+| `models/task3_rf_v1.joblib` | The cleaned version (V1). Not used by the app. |
 
 ## Development
 

@@ -1,0 +1,316 @@
+Task 3 (standing long jump), group B: clues from the child's other attempts
+Method at the top of scripts/experiments/t3_child_context.py.
+
+VERSIONS  1060 training views, 10 repeats x 5 seeds
+  V1       the 17 clues                      17 clues
+  C-all    V1 + all other attempts           27 clues
+  C-past   V1 + earlier attempts only        27 clues
+  C-task   V1 + task 1 and task 2 clues      28 clues
+  CONTROL  C-all from a random other child   27 clues
+  views without context: C-all 49, C-past 309 (attempt 1); C-task: 2236 clips; views without task 1: 40, without task 2: 49
+
+CHECK  V1 against t3_final_compare_2026-12-20, run by run
+  all   MATCH (50 runs, 9 metrics, largest difference 0.000005)
+  clean MATCH (50 runs, 9 metrics, largest difference 0.000005)
+
+TEST  all views, original expert labels (HEADLINE): 1096 views, Bad/Good/Perfect [179, 212, 705]
+                              V1    C-all   C-past   C-task  CONTROL
+  macro F1                 0.567    0.559    0.550    0.558    0.538
+  kappa                    0.376    0.367    0.352    0.348    0.329
+  F1 Bad                   0.597    0.585    0.588    0.572    0.534
+  F1 Good                  0.314    0.287    0.266    0.314    0.296
+  F1 Perfect               0.789    0.805    0.796    0.788    0.784
+  Good recall              0.308    0.281    0.254    0.323    0.304
+  AUC P(Bad)               0.879    0.884    0.882    0.881    0.869
+  spec. at sens. 0.80      0.832    0.821    0.833    0.805    0.805
+  spec. at sens. 0.90      0.718    0.694    0.685    0.675    0.681
+  Bad recall               0.672    0.593    0.611    0.556    0.537
+
+  change vs V1            mean     min     max   wins   95% range over children
+  C-all
+    macro F1            -0.008  -0.027  +0.019   2/10   -0.037 to +0.021
+    kappa               -0.009  -0.045  +0.024   2/10   -0.046 to +0.027
+    F1 Bad              -0.013  -0.059  +0.046   2/10   -0.077 to +0.056
+    F1 Good             -0.027  -0.046  -0.004   0/10   -0.065 to +0.010
+    F1 Perfect          +0.016  -0.002  +0.024   9/10   +0.001 to +0.030  *
+    Good recall         -0.027  -0.053  -0.006   0/10   -0.065 to +0.009
+    AUC P(Bad)          +0.005  -0.010  +0.015   8/10   -0.026 to +0.045
+    spec. at sens. 0.80 -0.012  -0.047  +0.012   3/10   -0.087 to +0.053
+    spec. at sens. 0.90 -0.024  -0.117  +0.033   3/10   -0.178 to +0.123
+    Bad recall          -0.080  -0.151  +0.009   1/10   -0.162 to -0.002  *
+  C-past
+    macro F1            -0.017  -0.029  +0.000   1/10   -0.044 to +0.008
+    kappa               -0.024  -0.042  +0.005   1/10   -0.063 to +0.013
+    F1 Bad              -0.009  -0.051  +0.018   4/10   -0.052 to +0.030
+    F1 Good             -0.048  -0.070  -0.021   0/10   -0.098 to -0.004  *
+    F1 Perfect          +0.007  -0.003  +0.019   7/10   -0.010 to +0.023
+    Good recall         -0.054  -0.075  -0.028   0/10   -0.110 to -0.008  *
+    AUC P(Bad)          +0.003  -0.007  +0.010   9/10   -0.011 to +0.026
+    spec. at sens. 0.80 +0.000  -0.030  +0.019   5/10   -0.031 to +0.043
+    spec. at sens. 0.90 -0.033  -0.130  +0.012   2/10   -0.111 to +0.060
+    Bad recall          -0.062  -0.104  -0.029   0/10   -0.120 to -0.010  *
+  C-task
+    macro F1            -0.009  -0.041  +0.013   3/10   -0.047 to +0.033
+    kappa               -0.027  -0.066  -0.006   0/10   -0.082 to +0.026
+    F1 Bad              -0.025  -0.068  +0.030   2/10   -0.096 to +0.041
+    F1 Good             +0.000  -0.057  +0.032   7/10   -0.063 to +0.072
+    F1 Perfect          -0.001  -0.008  +0.003   4/10   -0.025 to +0.021
+    Good recall         +0.015  -0.050  +0.046   7/10   -0.060 to +0.097
+    AUC P(Bad)          +0.002  -0.012  +0.010   8/10   -0.021 to +0.034
+    spec. at sens. 0.80 -0.028  -0.052  +0.010   1/10   -0.096 to +0.035
+    spec. at sens. 0.90 -0.043  -0.082  -0.019   0/10   -0.133 to +0.047
+    Bad recall          -0.117  -0.172  -0.054   0/10   -0.213 to -0.040  *
+  CONTROL
+    macro F1            -0.029  -0.069  +0.018   2/10   -0.048 to -0.009  *
+    kappa               -0.046  -0.118  +0.015   2/10   -0.072 to -0.021  *
+    F1 Bad              -0.064  -0.127  -0.011   0/10   -0.097 to -0.025  *
+    F1 Good             -0.018  -0.108  +0.057   3/10   -0.045 to +0.011
+    F1 Perfect          -0.005  -0.034  +0.010   4/10   -0.016 to +0.005
+    Good recall         -0.004  -0.103  +0.074   4/10   -0.034 to +0.025
+    AUC P(Bad)          -0.010  -0.029  +0.008   4/10   -0.004 to +0.014
+    spec. at sens. 0.80 -0.027  -0.071  +0.021   2/10   -0.026 to +0.025
+    spec. at sens. 0.90 -0.037  -0.086  +0.044   3/10   -0.039 to +0.075
+    Bad recall          -0.136  -0.216  -0.063   0/10   -0.181 to -0.087  *
+
+  macro F1 vs CONTROL     mean     min     max   wins   95% range over children
+    C-all               +0.021  -0.031  +0.089   8/10   -0.005 to +0.045
+    C-past              +0.012  -0.033  +0.054   7/10   -0.013 to +0.036
+    C-task              +0.020  -0.029  +0.064   7/10   -0.018 to +0.058
+
+TEST  clean views: 812 views, Bad/Good/Perfect [125, 158, 529]
+                              V1    C-all   C-past   C-task  CONTROL
+  macro F1                 0.600    0.586    0.574    0.566    0.564
+  kappa                    0.410    0.393    0.369    0.365    0.358
+  F1 Bad                   0.640    0.621    0.627    0.586    0.569
+  F1 Good                  0.354    0.325    0.294    0.306    0.323
+  F1 Perfect               0.805    0.812    0.801    0.806    0.798
+  Good recall              0.351    0.314    0.282    0.309    0.330
+  AUC P(Bad)               0.902    0.898    0.908    0.887    0.887
+  spec. at sens. 0.80      0.877    0.847    0.873    0.836    0.852
+  spec. at sens. 0.90      0.781    0.706    0.761    0.685    0.712
+  Bad recall               0.688    0.620    0.630    0.573    0.561
+
+  change vs V1            mean     min     max   wins   95% range over children
+  C-all
+    macro F1            -0.013  -0.033  +0.015   2/10   -0.043 to +0.018
+    kappa               -0.017  -0.057  +0.022   2/10   -0.058 to +0.022
+    F1 Bad              -0.019  -0.083  +0.033   2/10   -0.081 to +0.039
+    F1 Good             -0.029  -0.046  -0.004   0/10   -0.074 to +0.016
+    F1 Perfect          +0.007  -0.012  +0.018   9/10   -0.009 to +0.023
+    Good recall         -0.037  -0.061  -0.006   0/10   -0.088 to +0.011
+    AUC P(Bad)          -0.005  -0.014  +0.009   2/10   -0.038 to +0.034
+    spec. at sens. 0.80 -0.029  -0.067  +0.007   3/10   -0.134 to +0.037
+    spec. at sens. 0.90 -0.075  -0.135  -0.020   0/10   -0.229 to +0.198
+    Bad recall          -0.068  -0.154  +0.011   1/10   -0.149 to -0.001  *
+  C-past
+    macro F1            -0.026  -0.044  -0.003   0/10   -0.056 to +0.004
+    kappa               -0.041  -0.071  -0.012   0/10   -0.089 to +0.004
+    F1 Bad              -0.013  -0.064  +0.032   4/10   -0.059 to +0.029
+    F1 Good             -0.060  -0.086  -0.029   0/10   -0.120 to -0.004  *
+    F1 Perfect          -0.004  -0.015  +0.007   5/10   -0.024 to +0.015
+    Good recall         -0.069  -0.096  -0.033   0/10   -0.138 to -0.008  *
+    AUC P(Bad)          +0.005  -0.003  +0.012   9/10   -0.007 to +0.027
+    spec. at sens. 0.80 -0.003  -0.030  +0.031   6/10   -0.049 to +0.036
+    spec. at sens. 0.90 -0.020  -0.090  +0.057   4/10   -0.093 to +0.173
+    Bad recall          -0.058  -0.107  +0.003   1/10   -0.120 to -0.006  *
+  C-task
+    macro F1            -0.034  -0.061  -0.004   0/10   -0.069 to +0.001
+    kappa               -0.045  -0.079  -0.019   0/10   -0.101 to +0.010
+    F1 Bad              -0.054  -0.093  +0.002   1/10   -0.124 to +0.007
+    F1 Good             -0.048  -0.091  -0.011   0/10   -0.108 to +0.005
+    F1 Perfect          +0.000  -0.005  +0.007   4/10   -0.025 to +0.027
+    Good recall         -0.042  -0.090  -0.003   0/10   -0.109 to +0.017
+    AUC P(Bad)          -0.015  -0.028  -0.009   0/10   -0.042 to +0.010
+    spec. at sens. 0.80 -0.041  -0.064  -0.012   0/10   -0.142 to +0.013
+    spec. at sens. 0.90 -0.095  -0.122  -0.043   0/10   -0.203 to +0.036
+    Bad recall          -0.115  -0.178  -0.058   0/10   -0.204 to -0.037  *
+  CONTROL
+    macro F1            -0.036  -0.065  -0.005   0/10   -0.056 to -0.017  *
+    kappa               -0.052  -0.105  -0.010   0/10   -0.083 to -0.024  *
+    F1 Bad              -0.070  -0.120  -0.031   0/10   -0.107 to -0.033  *
+    F1 Good             -0.030  -0.110  +0.042   2/10   -0.058 to -0.006  *
+    F1 Perfect          -0.007  -0.028  +0.018   3/10   -0.020 to +0.004
+    Good recall         -0.021  -0.111  +0.053   3/10   -0.047 to +0.006
+    AUC P(Bad)          -0.015  -0.037  -0.001   0/10   -0.011 to +0.002
+    spec. at sens. 0.80 -0.025  -0.052  -0.001   0/10   -0.038 to +0.011
+    spec. at sens. 0.90 -0.069  -0.171  +0.042   1/10   -0.061 to +0.017
+    Bad recall          -0.127  -0.198  -0.062   0/10   -0.182 to -0.079  *
+
+  macro F1 vs CONTROL     mean     min     max   wins   95% range over children
+    C-all               +0.023  -0.019  +0.068   8/10   -0.007 to +0.051
+    C-past              +0.010  -0.022  +0.057   7/10   -0.019 to +0.040
+    C-task              +0.002  -0.037  +0.032   6/10   -0.033 to +0.036
+  * = the 95% range does not include 0
+
+RULE  (fixed before the run)
+  C-all   does not replace V1: mean -0.008 NO, wins 2/10 NO, range from -0.037 NO, vs CONTROL +0.021 ok, Bad recall -0.080 NO, spec. at 0.90 -0.024 NO
+  C-past  does not replace V1: mean -0.017 NO, wins 1/10 NO, range from -0.044 NO, vs CONTROL +0.012 ok, Bad recall -0.062 NO, spec. at 0.90 -0.033 NO
+  C-task  does not replace V1: mean -0.009 NO, wins 3/10 NO, range from -0.047 NO, vs CONTROL +0.020 ok, Bad recall -0.117 NO, spec. at 0.90 -0.043 NO
+
+ABILITY OR ANCHORING  children with 2 or more attempts, so both rows have the same children.
+  If the other attempts only show ability, they should help attempt 1 too. If the expert was
+  anchored by what came before, they should help later attempts more.
+
+  macro F1                           V1    new    mean     min     max   wins   95% range over children
+  C-all, attempt 1                0.571  0.549  -0.022  -0.062  +0.026   1/10   -0.059 to +0.014
+  C-all, later attempts           0.552  0.554  +0.002  -0.013  +0.025   5/10   -0.036 to +0.042
+    later minus attempt 1                       +0.024  -0.002  +0.052   8/10   -0.023 to +0.072
+  C-past, attempt 1               0.571  0.553  -0.018  -0.049  +0.003   2/10   -0.049 to +0.014
+  C-past, later attempts          0.552  0.524  -0.028  -0.039  -0.011   0/10   -0.065 to +0.005
+    later minus attempt 1                       -0.010  -0.035  +0.024   2/10   -0.058 to +0.036
+  CONTROL, attempt 1              0.571  0.544  -0.027  -0.075  +0.063   2/10   -0.053 to -0.001  *
+  CONTROL, later attempts         0.552  0.524  -0.028  -0.070  +0.012   2/10   -0.050 to -0.003  *
+    later minus attempt 1                       -0.000  -0.060  +0.056   5/10   -0.031 to +0.030
+
+  kappa                              V1    new    mean     min     max   wins   95% range over children
+  C-all, attempt 1                0.374  0.339  -0.034  -0.102  +0.035   1/10   -0.084 to +0.018
+  C-all, later attempts           0.356  0.366  +0.010  -0.016  +0.033   8/10   -0.038 to +0.057
+    later minus attempt 1                       +0.044  -0.001  +0.085   9/10   -0.021 to +0.109
+  C-past, attempt 1               0.374  0.319  -0.055  -0.098  -0.022   0/10   -0.100 to -0.007  *
+  C-past, later attempts          0.356  0.339  -0.017  -0.032  +0.016   2/10   -0.070 to +0.032
+    later minus attempt 1                       +0.038  +0.008  +0.086  10/10   -0.034 to +0.106
+  CONTROL, attempt 1              0.374  0.331  -0.043  -0.114  +0.076   1/10   -0.077 to -0.008  *
+  CONTROL, later attempts         0.356  0.314  -0.042  -0.123  +0.008   1/10   -0.073 to -0.012  *
+    later minus attempt 1                       +0.001  -0.083  +0.073   4/10   -0.043 to +0.041
+
+  Bad recall                         V1    new    mean     min     max   wins   95% range over children
+  C-all, attempt 1                0.829  0.658  -0.171  -0.308  -0.015   0/10   -0.285 to -0.064  *
+  C-all, later attempts           0.612  0.546  -0.066  -0.130  +0.010   1/10   -0.170 to +0.041
+    later minus attempt 1                       +0.105  -0.008  +0.194   9/10   -0.029 to +0.237
+  C-past, attempt 1               0.829  0.735  -0.094  -0.174  -0.036   0/10   -0.172 to -0.025  *
+  C-past, later attempts          0.612  0.564  -0.048  -0.086  -0.006   0/10   -0.129 to +0.027
+    later minus attempt 1                       +0.046  -0.051  +0.117   8/10   -0.068 to +0.158
+  CONTROL, attempt 1              0.829  0.648  -0.181  -0.282  -0.056   0/10   -0.248 to -0.124  *
+  CONTROL, later attempts         0.612  0.477  -0.135  -0.229  -0.048   0/10   -0.192 to -0.071  *
+    later minus attempt 1                       +0.045  -0.065  +0.162   7/10   -0.033 to +0.127
+
+  AUC P(Bad)                         V1    new    mean     min     max   wins   95% range over children
+  C-all, attempt 1                0.881  0.882  +0.001  -0.019  +0.015   6/10   -0.033 to +0.061
+  C-all, later attempts           0.878  0.883  +0.005  -0.013  +0.016   7/10   -0.036 to +0.051
+    later minus attempt 1                       +0.004  -0.003  +0.014   7/10   -0.059 to +0.044
+  C-past, attempt 1               0.881  0.878  -0.003  -0.008  +0.006   3/10   -0.016 to +0.024
+  C-past, later attempts          0.878  0.880  +0.002  -0.015  +0.013   7/10   -0.017 to +0.034
+    later minus attempt 1                       +0.004  -0.016  +0.015   7/10   -0.029 to +0.036
+  CONTROL, attempt 1              0.881  0.872  -0.009  -0.050  +0.030   4/10   -0.013 to +0.037
+  CONTROL, later attempts         0.878  0.865  -0.013  -0.034  +0.007   3/10   -0.006 to +0.009
+    later minus attempt 1                       -0.004  -0.040  +0.038   4/10   -0.036 to +0.016
+  C-past has no context on attempt 1: a change there only comes from the new forest.
+
+RISK  share of the calls that are right, and what the calls are (Bad/Good/Perfect)
+  strong child = another attempt is labelled Perfect; weak child = other attempts, none Perfect
+
+  weak jumps, strong child: label Bad: 48 views, 16 attempts, 8 children
+    V1       right  54%   calls 54%/29%/17%      mean     min     max   wins   95% range over children
+    C-all    right  35%   calls 35%/37%/28%    -0.185  -0.283  -0.071   0/10   -0.394 to -0.038  *
+    C-past   right  44%   calls 44%/27%/29%    -0.097  -0.167  -0.062   0/10   -0.269 to -0.004  *
+    CONTROL  right  42%   calls 42%/33%/25%    -0.121  -0.213  -0.046   0/10   -0.183 to -0.042  *
+
+  good jumps, weak child: label Perfect: 33 views, 11 attempts, 11 children
+    V1       right  79%   calls 9%/12%/79%       mean     min     max   wins   95% range over children
+    C-all    right  75%   calls 11%/14%/75%    -0.039  -0.127  +0.055   2/10   -0.100 to +0.019
+    C-past   right  71%   calls 9%/19%/71%     -0.075  -0.121  -0.042   0/10   -0.231 to +0.029
+    CONTROL  right  77%   calls 8%/15%/77%     -0.017  -0.212  +0.103   5/10   -0.079 to +0.043
+
+  good jumps, weak child: label Good: 74 views, 25 attempts, 13 children
+    V1       right  21%   calls 35%/21%/44%      mean     min     max   wins   95% range over children
+    C-all    right  22%   calls 36%/22%/42%    +0.009  -0.070  +0.076   5/10   -0.051 to +0.085
+    C-past   right  23%   calls 30%/23%/47%    +0.018  -0.027  +0.084   6/10   -0.010 to +0.047
+    CONTROL  right  26%   calls 29%/26%/45%    +0.054  -0.062  +0.189   7/10   +0.013 to +0.085  *
+
+  short jump, strong child: Bad or Good: 39 views, 13 attempts, 8 children
+    V1       right  59%   calls 40%/48%/12%      mean     min     max   wins   95% range over children
+    C-all    right  48%   calls 42%/40%/18%    -0.106  -0.200  +0.021   1/10   -0.213 to +0.021
+    C-past   right  40%   calls 41%/31%/27%    -0.185  -0.282  -0.031   0/10   -0.379 to -0.019  *
+    CONTROL  right  49%   calls 35%/48%/17%    -0.096  -0.226  +0.108   2/10   -0.149 to -0.031  *
+
+  short jump, strong child: Perfect: 30 views, 10 attempts, 5 children
+    V1       right  11%   calls 13%/76%/11%      mean     min     max   wins   95% range over children
+    C-all    right  24%   calls 13%/63%/24%    +0.128  +0.060  +0.213  10/10   +0.067 to +0.180  *
+    C-past   right  15%   calls 13%/72%/15%    +0.037  -0.027  +0.140   7/10   -0.055 to +0.205
+    CONTROL  right  18%   calls 10%/72%/18%    +0.066  -0.053  +0.227   9/10   +0.020 to +0.150  *
+
+  for comparison: Bad, weak child: 116 views, 39 attempts, 14 children
+    V1       right  72%   calls 72%/14%/14%      mean     min     max   wins   95% range over children
+    C-all    right  66%   calls 66%/20%/14%    -0.052  -0.126  +0.034   1/10   -0.146 to +0.060
+    C-past   right  67%   calls 67%/19%/14%    -0.043  -0.107  -0.007   0/10   -0.102 to +0.022
+    CONTROL  right  56%   calls 56%/25%/19%    -0.156  -0.272  -0.055   0/10   -0.222 to -0.091  *
+
+  for comparison: Perfect, strong child: 645 views, 215 attempts, 54 children
+    V1       right  77%   calls 8%/15%/77%       mean     min     max   wins   95% range over children
+    C-all    right  82%   calls 4%/14%/82%     +0.051  +0.034  +0.060  10/10   +0.028 to +0.076  *
+    C-past   right  81%   calls 6%/13%/81%     +0.044  +0.024  +0.058  10/10   +0.021 to +0.067  *
+    CONTROL  right  78%   calls 6%/15%/78%     +0.017  -0.009  +0.045   8/10   +0.004 to +0.030  *
+
+  Bad views that V1 finds and C-all misses: 20 of 179 (9 children; strong child 9, weak child 11). The other way round: 13 (strong child 3, weak child 10).
+  'Bad calls' = share of the 50 runs; sizes in torso lengths, same camera; -9 = missing
+
+  V1 finds, C-all misses           Bad calls     C-all calls  best jump  others, median   labels of the other attempts
+  view                           V1    C-all      Good/Perf.
+  B031_GMS_3_1_1               100%      30%         42%/28%       1.54            2.36   1 Good, 3 Perfect
+  B031_GMS_3_1_2               100%      38%         52%/10%       1.46            2.17   1 Good, 3 Perfect
+  B054_GMS_3_3_1               100%      40%         46%/14%      -9.00            1.50   1 Bad, 2 Good, 1 Perfect
+  B054_GMS_3_4_1               100%      40%         46%/14%      -9.00            1.50   1 Bad, 2 Good, 1 Perfect
+  B054_GMS_3_4_2               100%       0%         34%/66%      -9.00            1.96   1 Bad, 2 Good, 1 Perfect
+  B056_GMS_3_2_1                98%       0%         100%/0%       1.56            2.86   1 Bad, 1 Perfect
+  B056_GMS_3_2_2                88%       0%         100%/0%       1.85            2.93   1 Bad, 1 Perfect
+  B056_GMS_3_2_3                98%       0%          94%/6%       2.42            3.48   1 Bad, 1 Perfect
+  B056_GMS_3_3_1                62%       0%         0%/100%       2.16            2.56   1 Bad, 1 Perfect
+  B086_GMS_3_2_3                88%      36%          2%/62%       2.15            1.72   2 Bad
+  B111_GMS_3_1_2                78%      40%          60%/0%       1.04            1.16   1 Bad
+  B113_GMS_3_2_3                94%       2%         78%/20%       2.56            4.63   3 Bad
+  B196_GMS_3_3_2               100%       0%         100%/0%      -9.00            1.40   2 Bad, 1 Good
+  B196_GMS_3_4_2               100%       0%         100%/0%      -9.00            1.40   2 Bad, 1 Good
+  B214_GMS_3_1_3               100%      20%          80%/0%      -9.00            1.38   4 Bad
+  B214_GMS_3_2_3               100%      20%          80%/0%      -9.00            1.38   4 Bad
+  B214_GMS_3_3_3               100%      20%          80%/0%      -9.00            1.38   4 Bad
+  B214_GMS_3_5_3               100%      20%          80%/0%      -9.00            1.38   4 Bad
+  B278_GMS_3_1_2                68%      38%          2%/60%       1.10            1.70   3 Bad, 1 Good
+  B278_GMS_3_1_3                78%      40%         42%/18%       1.13            1.73   3 Bad, 1 Good
+
+  C-all finds, V1 misses           Bad calls     C-all calls  best jump  others, median   labels of the other attempts
+  view                           V1    C-all      Good/Perf.
+  B019_GMS_3_2_1                38%      56%          40%/4%       2.03            0.86   3 Bad, 1 Perfect
+  B019_GMS_3_2_2                46%      74%          26%/0%       1.77            0.32   3 Bad, 1 Perfect
+  B019_GMS_3_2_3                46%      84%          16%/0%       1.66            0.50   3 Bad, 1 Perfect
+  B040_GMS_3_2_2                34%      64%          36%/0%       0.38            0.38   3 Bad
+  B040_GMS_3_2_3                 0%      84%          16%/0%       1.51            0.52   3 Bad
+  B058_GMS_3_1_2                40%      96%           4%/0%       2.40            0.82   1 Bad, 1 Good
+  B059_GMS_3_2_2                32%     100%           0%/0%       0.42           -9.00   1 Bad
+  B111_GMS_3_2_2                42%      76%          24%/0%       1.16            1.04   1 Bad
+  B174_GMS_3_2_2                44%      50%          50%/0%       0.79            1.13   1 Bad, 1 Good
+  B174_GMS_3_3_2                44%      92%           8%/0%       1.09            0.97   1 Bad, 1 Good
+  B244_GMS_3_2_1                22%      98%           2%/0%       0.93           -9.00   1 Bad
+  B244_GMS_3_2_2                12%     100%           0%/0%       0.63           -9.00   1 Bad
+  B244_GMS_3_2_3                10%      90%          10%/0%       1.16           -9.00   1 Bad
+
+LEARNING CURVE  V1 with fewer training children, all views, tested on the same children
+                          V1 40%   V1 60%   V1 80%  V1 100%
+  training children           32       47       63       79
+  macro F1                 0.539    0.547    0.556    0.567
+  kappa                    0.330    0.343    0.360    0.376
+  F1 Bad                   0.552    0.572    0.591    0.597
+  F1 Good                  0.294    0.293    0.294    0.314
+  F1 Perfect               0.771    0.775    0.783    0.789
+  Good recall              0.302    0.294    0.287    0.308
+  AUC P(Bad)               0.843    0.866    0.874    0.879
+  spec. at sens. 0.80      0.759    0.812    0.819    0.832
+  spec. at sens. 0.90      0.574    0.652    0.693    0.718
+  Bad recall               0.601    0.639    0.668    0.672
+
+  step, macro F1          mean     min     max   wins   95% range over children
+    40% to 60%          +0.008  -0.017  +0.055   5/10   -0.005 to +0.019
+    60% to 80%          +0.010  -0.011  +0.022   9/10   +0.003 to +0.016  *
+    80% to 100%         +0.011  -0.013  +0.034   7/10   +0.002 to +0.021  *
+    40% to 100%         +0.028  -0.011  +0.085   8/10   +0.008 to +0.045  *
+
+  step, AUC P(Bad)        mean     min     max   wins   95% range over children
+    40% to 60%          +0.023  -0.009  +0.066   9/10   -0.001 to +0.011
+    60% to 80%          +0.008  -0.008  +0.024   8/10   -0.005 to +0.005
+    80% to 100%         +0.006  -0.002  +0.021   7/10   -0.004 to +0.006
+    40% to 100%         +0.036  +0.006  +0.086  10/10   -0.005 to +0.017
+
+  step, Bad recall        mean     min     max   wins   95% range over children
+    40% to 60%          +0.038  -0.063  +0.146   6/10   +0.009 to +0.065  *
+    60% to 80%          +0.029  -0.020  +0.084   7/10   +0.012 to +0.048  *
+    80% to 100%         +0.005  -0.050  +0.041   6/10   -0.010 to +0.019
+    40% to 100%         +0.072  -0.031  +0.253   8/10   +0.034 to +0.107  *

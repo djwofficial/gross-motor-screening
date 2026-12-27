@@ -12,6 +12,7 @@ Min, max and wins: 10 repeats, each the mean of its 5 seeds. 95% range: the 103 
 
 Run:  .venv\\Scripts\\python.exe scripts/experiments/t3_final_compare.py      (about 5 minutes)
       ... --report   rewrites the report from the saved runs
+      ... --out DIR  writes the report and the model file to DIR, not to reports/ and models/
 """
 
 from __future__ import annotations
@@ -156,7 +157,7 @@ def save_model(x: dict, y: np.ndarray, rows: dict) -> str:
     m = rows["V1"]
     forest = make_forest().fit(x["V1"][m], y[m])
     joblib.dump({"model": forest, "features": features_for(3)}, MODEL, compress=3)
-    new, old = joblib.load(MODEL), joblib.load(MODEL.with_name("task3_rf.joblib"))
+    new, old = joblib.load(MODEL), joblib.load(ROOT / "models" / "task3_rf.joblib")
     assert new.keys() == old.keys() and new["features"] == old["features"]
     assert new["model"].get_params() == old["model"].get_params()
     assert (new["model"].classes_ == old["model"].classes_).all()
@@ -164,8 +165,9 @@ def save_model(x: dict, y: np.ndarray, rows: dict) -> str:
         new["model"].predict_proba(x["V1"]), forest.predict_proba(x["V1"]), atol=1e-12
     )
     assert same  # not bit for bit: the trees are summed in parallel
+    name = MODEL.relative_to(ROOT) if MODEL.is_relative_to(ROOT) else MODEL
     return (
-        f"MODEL  {MODEL.relative_to(ROOT).as_posix()}: V1 fitted on its {int(m.sum())} training "
+        f"MODEL  {name.as_posix()}: V1 fitted on its {int(m.sum())} training "
         f"views, same keys, clues and forest settings as task3_rf.joblib ({MODEL.stat().st_size:,} "
         "bytes)"
     )
@@ -307,9 +309,18 @@ def report(d: pd.DataFrame, rows: dict, ks: dict, saved: str) -> None:
 
 
 def main() -> None:
+    global TEXT_FILE, SCORE_FILE, PROB_FILE, MODEL
     ap = argparse.ArgumentParser()
     ap.add_argument("--report", action="store_true", help="use the saved runs")
-    again = ap.parse_args().report
+    ap.add_argument("--out", type=Path, help="folder for the report and the model file")
+    args = ap.parse_args()
+    again = args.report
+    if args.out:
+        out = args.out.resolve()
+        out.mkdir(parents=True, exist_ok=True)
+        TEXT_FILE, SCORE_FILE, PROB_FILE, MODEL = (
+            out / f.name for f in (TEXT_FILE, SCORE_FILE, PROB_FILE, MODEL)
+        )
     d = load()
     x, rows, ks = build(d)
     if not again:

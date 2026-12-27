@@ -15,7 +15,7 @@ that a child failed.
 Training data: Korean multiview child motor development dataset, **group B only** (Kim et al.
 2023, GigaScience 12, giad039). Real children are used only to test, never to retrain.
 
-Background (research question, data, how we judge success, timeline): `docs/project.md`.
+Background (how it works, data, training, results): `README.md`.
 
 ## Hard rules
 1. **Units: seconds and torso lengths, never raw pixels.** Use `common.geometry.normalize`
@@ -86,7 +86,7 @@ also a clickable button. Testing mode never draws a score (`tests/test_app_scree
 - Add your own behaviour tests in `tests/` (not in `tests/contracts/`).
 - Stubs raise `NotImplementedError("Name, date: ...")` or return safe dummy values; replace them,
   keep the signature. `python -m app.main --fake` must keep working after your change.
-- Task cards: `docs/task_cards/`. Template: `docs/task_card_template.md`.
+- The task cards and their template are not in the repo: notes stay on the laptop (`.gitignore`).
 
 ## Versions (requirements.txt, checked on PyPI 2026-11-08)
 Python 3.12 · numpy 2.5.4 · pandas 3.1.1 · scikit-learn 1.9.1 · joblib 1.6.0 · matplotlib 3.11.2 · pillow 13.0.0 ·

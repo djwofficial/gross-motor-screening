@@ -25,7 +25,20 @@ __pycache__/
 # Only code and the README go to GitHub. Slides, study output and notes stay on the laptop:
 # the slides hold videos of real children from testing day (AGENTS.md, rule 5).
 /presentation/
-/reports/
+# reports/: only the files behind the README's Results section, all from group B (CC0 dataset).
+/reports/*
+!/reports/bias_labels_t3.csv
+!/reports/filter1_t3_v2_drop_2026-12-20.csv
+!/reports/filter3_labels_t3.csv
+!/reports/filter4_cues.csv
+!/reports/filter4_labels_t3.csv
+!/reports/t3_child_context.txt
+!/reports/t3_fewer_clues.txt
+!/reports/t3_filter4_compare_2026-12-20_seeds.csv
+!/reports/t3_final_compare_2026-12-20.txt
+!/reports/t3_model_search.txt
+!/reports/t3_slow_video_2026-12-20.csv
+!/reports/t3_slow_video_2026-12-20_children.csv
 /docs/*
 !/docs/task_cards/
 /docs/task_cards/*
