@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).parents[1] / "scripts/experiments/label_check_retrain.py"
+SCRIPT = Path(__file__).parents[1] / "scripts/experiments/label_check/label_check_retrain.py"
 SIZE = {
     f"B{i:03d}_GMS_3_1": i / 100 for i in range(1, 121)
 }  # the body measure of 120 made-up clips

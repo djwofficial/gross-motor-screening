@@ -27,6 +27,7 @@ __pycache__/
 /presentation/
 # reports/: only the files behind the README's Results section, all from group B (CC0 dataset).
 /reports/*
+!/reports/README.md
 !/reports/bias_labels_t3.csv
 !/reports/filter1_t3_v2_drop_2026-12-20.csv
 !/reports/filter3_labels_t3.csv

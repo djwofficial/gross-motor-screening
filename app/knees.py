@@ -10,7 +10,7 @@ WEIGHTS were learned from Daryn's answers on group B clips. On children the fit 
 the same answer in 41 of 43 clips with three cameras, and in 37 of 40 with the front camera alone
 (37 of 40 and 38 of 41 with a side camera). Always saying YES gives 35 of 43: only 8 answers were
 NO. The measures were chosen while looking at the same answers, so this is a little too good.
-Source: `python scripts/experiments/knee_rule.py runs/labels/task3_check.json`, 2026-12-21.
+Source: `python scripts/experiments/questions/knee_rule.py runs/labels/task3_check.json`, 2026-12-21.
 
 Only a standing jump is looked at: the feet are still before it and the hips rise after it. Without
 this check it also answered for a child who walks and for a person on a chair (6 of 39 testing-day

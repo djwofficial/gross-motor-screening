@@ -1,6 +1,6 @@
 """Task 1 clues on group B (Louise, #20): median of each clue per expert label.
 
-One-person files only (pick_child is Marty's, not merged yet), clips of 30+ frames.
+One-person files only (this check does not use common.pick.pick_child), clips of 30+ frames.
 Run: python scripts/check_clues_task1.py [--wobble 0.35] [--gap 0.15]
 """
 

@@ -26,7 +26,7 @@ Own measures, of the longest jump of features.clues.timeline, in torso lengths a
 The others are clues of features.clues.
 
 WEIGHTS (first the constant) were learned on group B, camera 1, the front camera, by
-`python scripts/experiments/key_rules.py` (2026-12-23), which also says how often they are right on children
+`python scripts/experiments/questions/key_rules.py` (2026-12-23), which also says how often they are right on children
 left out. The key holds one answer per question for all 366 jumps: the team's answers, Claude's blind look at
 stick figures from three cameras (a second, closer look where the first, the team and the cameras
 disagreed), and the same movement measured in 3D. For 3.3 and 3.4 a NO is rare, so it counts more than

@@ -29,6 +29,30 @@ webcam or video
 
 The dataset files and the webcam end up in the same format, so the same clue code runs on both.
 
+## What's where
+
+```
+app/        window, result cards, replay, label videos, saving, main pipeline
+live/       webcam + RTMPose, Halpe-26 -> BODY_25, tracking, gestures, attempt cutting
+features/   timeline and movement clues per task
+model/      code: random forest, task classifier, baseline
+models/     trained model files (.joblib) that this code writes and the app loads
+common/     shared Try format, BODY_25 names, normalisation, picking the child
+data/       group B loader
+eval/       report and agreement with KEE
+viz/        stick figure replay, face blur
+dashboard/  local read-only page for saved tries
+scripts/    dataset tools, video tools, model comparison
+            experiments/  one-off studies, grouped by topic
+reports/    saved results of the task 3 studies and the lists they read
+examples/   one fake try, to open in the replay
+docs/       pose points of our own (adult) practice clips, used by the tests
+tests/      contracts/ (fixed interfaces) and behaviour tests
+```
+
+More detail: [scripts/experiments/README.md](scripts/experiments/README.md) and
+[reports/README.md](reports/README.md).
+
 ## Setup
 
 Python 3.12. rtmlib is installed with `--no-deps`, otherwise it pulls in the CPU onnxruntime.
@@ -96,6 +120,33 @@ python rescore.py <folder>                   # score saved tries again
 ```
 
 Saved tries go to `~/Desktop/gross-motor-output` unless `--out` says otherwise.
+
+## Reproduce our results
+
+No webcam or GPU is needed. Do the [setup](#setup) first, then run this from the repo root:
+
+1. Download `B_skel.zip` (see [Dataset and training](#dataset-and-training)) into `data/raw/`.
+2. Check the download. The first line must be `files: 4661 | children: 106 | attempts: 1555`.
+   ```bash
+   python scripts/summarize_group_B.py
+   ```
+3. Build the clue table (3,356 rows).
+   ```bash
+   python scripts/make_clue_table.py --tasks 1 2 3 --out runs/clue_table.csv
+   ```
+4. Compare the models, about 7 minutes. This prints the numbers of
+   [the model comparison](#random-forest-against-simpler-and-other-models) and of
+   [the split by child](#why-we-split-by-child).
+   ```bash
+   python scripts/compare_models.py --table runs/clue_table.csv
+   ```
+5. Compare the cleaned training sets of [task 3](#task-3-cleaning-the-training-data), about 5 minutes.
+   ```bash
+   python scripts/experiments/task3_cleaning/t3_final_compare.py --out runs/t3_final
+   ```
+
+These steps train their own forests and do not change the files in `models/`. The task 1 file there is
+older than the task 1 results, see [Which model files the app uses](#which-model-files-the-app-uses).
 
 ## Dataset and training
 
@@ -184,7 +235,7 @@ than it is:
 ### Task 3: cleaning the training data
 
 ```bash
-python scripts/experiments/t3_final_compare.py --out runs/t3_final
+python scripts/experiments/task3_cleaning/t3_final_compare.py --out runs/t3_final
 ```
 
 Without `--out` the script replaces the report in `reports/` and `models/task3_rf_v1.joblib`. Every
@@ -228,23 +279,6 @@ pytest
 ```
 
 CI runs the same checks. Team rules and file owners: [AGENTS.md](AGENTS.md).
-
-## What's where
-
-```
-app/        window, result cards, replay, label videos, saving, main pipeline
-live/       webcam + RTMPose, Halpe-26 -> BODY_25, tracking, gestures, attempt cutting
-features/   timeline and movement clues per task
-model/      random forest, task classifier, baseline
-models/     trained .joblib files
-common/     shared Try format, BODY_25 names, normalisation, picking the child
-data/       group B loader
-eval/       report and agreement with KEE
-viz/        stick figure replay, face blur
-dashboard/  local read-only page for saved tries
-scripts/    dataset tools, video tools, experiments
-tests/      contracts/ (fixed interfaces) and behaviour tests
-```
 
 ## Team
 

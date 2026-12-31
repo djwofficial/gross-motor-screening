@@ -18,7 +18,7 @@ Why (Daryn, 2026-12-23): on group B's front camera, forest trained without the c
 expert's in 26% of the jumps of children who stood far away and in 13% of those who stood close. Corrected
 like this it is 18% for the far ones; macro-F1 0.576 -> 0.589 and kappa 0.559 -> 0.566 on that camera, and of the
 60 Bad jumps 75% instead of 76% are still found, 11% instead of 9% are called Perfect
-(`python scripts/experiments/jump_distance.py`). On testing day most children stood further away than in group B.
+(`python scripts/experiments/questions/jump_distance.py`). On testing day most children stood further away than in group B.
 Only a child who stands further away than USUAL is corrected: up close the scores already fitted. The
 forest (models/task3_rf.joblib) is not trained again. dx, the way to the side, does not depend on this.
 """

@@ -89,7 +89,7 @@ of a module. `python -m app.main --fake` must not import rtmlib or cv2 either.
 
 ## Not part of the app
 
-- `scripts/experiments/` and `reports/`: one-off studies and their output. The `CLAUDE.md` files inside
-  `reports/` are instructions for teammates who label clips, not guidance for this code.
-- `presentation/`: the talk slides, one build script per version.
+- `scripts/experiments/` and `reports/`: one-off studies, grouped by topic, and their output. Each has a
+  README. The two task 3 folders import from each other.
+- `presentation/`: the talk slides. Not in the repo (`.gitignore`), only on the laptops.
 - `dashboard/`: read-only viewer, `python -m dashboard --runs <folder>`, on localhost:8765.

@@ -17,8 +17,8 @@ One camera is enough. Between the first and the last hop of the timeline of feat
 2.2 also takes the touch-downs that features.clues counts.
 
 Learned and tested on the front camera of group B, like our webcam. 2.3 by
-`python scripts/experiments/stops_rule.py <result_marty.json>` (2026-12-22) from Marty's answers; 2.2 by
-`python scripts/experiments/key_rules.py` (2026-12-23) from the key of the hop clips, with Marty's answers
+`python scripts/experiments/questions/stops_rule.py <result_marty.json>` (2026-12-22) from Marty's answers; 2.2 by
+`python scripts/experiments/questions/key_rules.py` (2026-12-23) from the key of the hop clips, with Marty's answers
 as the test. Both print WEIGHTS and how often the app was right on children it did not see. The measures
 were chosen with the answers in view, so those numbers are a little too good. An observation says what was seen. It is not a score
 and never says that a child failed.

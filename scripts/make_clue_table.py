@@ -3,9 +3,9 @@
 Columns: file, child, task, attempt, camera, label, n_frames, max_people, picked, then the clue
 names in features.clues.CLUE_NAMES[task] (the format model/train_rf.py reads).
 
-picked = "single"  every frame had at most one person
-         "temp"    2+ people somewhere; the child was chosen by the TEMPORARY picker below until
-                   Marty's common.pick.pick_child (#16) lands. Re-run the table after that.
+picked = "single"      every frame had at most one person
+         "pick_child"  2+ people somewhere; the child was chosen by common.pick.pick_child (#16).
+pick_temp below is the old stand-in for pick_child and is not used any more.
 Clips under 30 frames are left out (Marty's loader rule, #14); the script prints how many.
 
 Run:  python scripts/make_clue_table.py --tasks 1 --out runs/clue_table.csv

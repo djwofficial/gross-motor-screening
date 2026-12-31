@@ -81,8 +81,8 @@ also a clickable button. Testing mode never draws a score (`tests/test_app_scree
   branch (`marty/load-b`, `louise/clues-task1`, ...) and a pull request. Put `Closes #<issue>` in
   your commit message (or PR) so GitHub closes the task automatically.
 - Before pushing: `ruff format .`, `ruff check .`, `pytest`. CI runs the same on every push and PR.
-- Put the "Done when" evidence from the task card (number, plot, screenshot) in the task card
-  (`docs/task_cards/`) and commit/PR text.
+- Put the "Done when" evidence from the task card (number, plot, screenshot) in your own task card
+  and in the commit/PR text.
 - Add your own behaviour tests in `tests/` (not in `tests/contracts/`).
 - Stubs raise `NotImplementedError("Name, date: ...")` or return safe dummy values; replace them,
   keep the signature. `python -m app.main --fake` must keep working after your change.
