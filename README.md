@@ -1,6 +1,6 @@
 # Gross motor screening
 
-NTHU ML final project, Group 11, together with KEE.
+NTHU ML final project, Group 11, together with KEE, the Department of Early Childhood Education.
 
 A laptop webcam records a preschool child (36-53 months) doing one of three tasks:
 
@@ -19,6 +19,21 @@ The models are trained on group B of the Korean multiview child motor developmen
 
 This is the code of our final report, *Live Analysis of Gross Motor Performance in Preschool Children
 Using Pose Estimation and Interpretable Movement Clues*.
+
+## Screenshots
+
+**Result cards**, one per attempt: the score, how sure the app is, and the YES / NO answers. A confidence
+below 0.55 is red (middle card), and an answer that is not reliable enough has a `?`.
+
+![Result cards of the app for a stand, a hop and a long jump](docs/images/result_cards.png)
+
+**Label videos** of the jump on the right: one slow-motion video per question, with heat on the body part that
+was measured.
+
+![Label videos of the app for a long jump, one stick figure per question](docs/images/label_videos.png)
+
+These three attempts are from the public dataset (CC0), which has body points and no video. The children are
+also in the training data, so the cards do not show how accurate the app is.
 
 ## How it works
 
@@ -51,7 +66,7 @@ scripts/    dataset tools, video tools, model comparison
             experiments/  one-off studies, grouped by topic
 reports/    saved results of the task 3 studies and the lists they read
 examples/   one fake try, to open in the replay
-docs/       pose points of our own (adult) practice clips, used by the tests
+docs/       pose points of our own (adult) practice clips, used by the tests, and the README pictures
 tests/      contracts/ (fixed interfaces) and behaviour tests
 ```
 
@@ -178,9 +193,11 @@ than 30 frames and are left out.
 ## Results
 
 These are the numbers of the final report. All of them except the [live session](#live-session) are on
-group B, with 5-fold cross-validation split by child: a child is never in train and test at the same
-time. Labels are the expert scores of the dataset. An earlier run of `compare_models.py` differed from
-the report by at most 0.002, so expect small differences in the third decimal.
+group B, with 5-fold cross-validation split by child: a child is never in train and test at the same time.
+Labels are the expert scores of the dataset. Two child IDs, B245 and B249, share the same hop recording and
+were not merged here, so training and test data may overlap for these hops. An earlier run of
+`compare_models.py` differed from the report by at most 0.002, so expect small differences in the third
+decimal.
 
 ### Where each result comes from
 
@@ -193,6 +210,7 @@ the report by at most 0.002, so expect small differences in the third decimal.
 | Gain over the one-clue rule, score per camera | Section VI-A | `eval/paper_numbers.py` |
 | Importance of the clues | Section VI-C | `eval/paper_numbers.py` |
 | Confidence limit | Section VI-E, Fig. 6 | `eval/paper_numbers.py` |
+| Task recognition (stand, hop or jump) | Section IV-E | `model/task_classifier.py` |
 | Yes/no answers | Table VI | `scripts/experiments/questions/`; the answer files are not in the repo |
 | Observation labels as extra inputs | Section VI-G | `t3_labels_as_inputs.py`; the label file is not in the repo, because it has people's names |
 | TabPFN v2 | Section VI-G | `t3_tabpfn.py`; needs the extra package `tabpfn` |
@@ -284,8 +302,12 @@ With clips split at random, the same child is in train and test and the forest l
 On the front camera of group B. "Shown" is the share of answers without `?`. YES and NO say how often
 such an answer was right, for children the rule had not seen. "People" is the share of shown answers that
 match the answers of people alone (number of clips). The measures were chosen on the same clips, so these
-shares are somewhat too high. How the answers were checked is written at the top of `app/observe.py` and
-`scripts/experiments/questions/key_rules.py`.
+shares are somewhat too high.
+
+Most questions about hops and jumps were checked against one answer key. It combines three sources: the
+answers of our members and KEE, a blind reading of the stick figures by Claude, an AI model, and 3D
+measurements from the three cameras. It is not a set of expert labels. The details are at the top of
+`app/observe.py` and `scripts/experiments/questions/key_rules.py`.
 
 | Question | Shown | YES | NO | People |
 |---|---|---|---|---|
@@ -339,9 +361,12 @@ nothing was changed. All experiments: [scripts/experiments/README.md](scripts/ex
 
 ### Live session
 
-On 29 November 2026 we used the app live with 23 children, together with KEE. It ran at a median of 22.6
-frames per second, gave a score for 64 of 98 attempts and left the other 34 to the teacher. This data was
-never used for training. No recordings of the children are published, so this part cannot be reproduced.
+On 29 November 2026 we used the app live with 23 children, together with KEE. This was an earlier version of
+the app, without the YES / NO answers and the label videos, which we added in December 2026. It ran at a
+median of 22.6 frames per second, gave a score for 64 of 98 attempts and left the other 34 to the teacher. We
+did not compare these scores with scores of a teacher or an expert, so they do not say how accurate the app
+was. This data was never used for training. No recordings of the children are published, so this part cannot
+be reproduced.
 
 ### Which model files the app uses
 
