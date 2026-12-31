@@ -23,7 +23,7 @@ come down (4 of the team's 9 clips of 2026-11-15: 0.5 to 1.0 s instead of 3 to 4
 lie closer together than two feet can stand, and the pose model is less sure of them. Such a foot is
 still up. When the other foot takes over, the time starts again. features.clues.one_foot finds the
 stretches; the score of task 1 uses the same ones. How often 1.1 and 1.2 are right is in app/observe.py, from
-`python scripts/experiments/foot_up_rule.py`, 2026-12-23.
+`python scripts/experiments/questions/foot_up_rule.py`, 2026-12-23.
 
 1.3 "Standing foot moved" (Louise: Stays in place = NO; Slides or shuffles, Hops = YES). Three
 numbers: how far a point of the standing foot (big toe, small toe or heel, the one that gets
@@ -44,10 +44,10 @@ the limit in app/observe.py it gave her answer in 40 of 46 clips on children it 
 1.4 "Arms waved to keep balance" (Theresia: Still, Small moves = NO; Big, repeated moves = YES):
 the path of each hand against its own shoulder, smoothed, per second of the stand, the mean of the two
 hands. Its limit and how often it gave her answer are in app/observe.py, from
-`python scripts/experiments/arms_legs_rule.py <result_theresia.json>`.
+`python scripts/experiments/questions/arms_legs_rule.py <result_theresia.json>`.
 
 Source of WEIGHTS, MEAN, SCALE, SHIFT and of the 1.5 row in app/observe.py:
-`python scripts/experiments/one_leg_rule.py <result_louise.json>`, 2026-12-21; how often the app
+`python scripts/experiments/questions/one_leg_rule.py <result_louise.json>`, 2026-12-21; how often the app
 then gives Louise's answer is in that script's output and in app/observe.py. An observation says
 what was seen. It is not a score and never says that a child failed.
 """
@@ -64,10 +64,10 @@ from features.clues import ONE_FOOT_GAP, _near_median, lifts, timeline
 
 ON_ONE_FOOT = ("steady", "wobble")  # the timeline states of features.clues for one foot
 STEP_S = 0.5  # a shorter stretch on one foot is a step and does not start the stand (as on the
-# label pages: scripts/experiments/label_check_marks.foot_start), unless there is nothing longer
+# label pages: scripts/experiments/label_check/label_check_marks.foot_start), unless there is nothing longer
 AFTER_S = 3.0  # the try counts until this long after the last lift. Louise also counted a foot that
 # slides while the child comes down: with 1.5 s the app gave her answer in 82 of 93 clips, with 3 s
-# in 84, the same as without a limit (scripts/experiments/one_leg_rule.py, 2026-12-21)
+# in 84, the same as without a limit (scripts/experiments/questions/one_leg_rule.py, 2026-12-21)
 RING_S = (0.06, 0.38)  # where the standing foot stood: this part of the first lift (frames 2-11
 # at 30 fps, the ring on the label pages)
 NEAR_S = 0.07  # the middle value of the frames this close removes a single bad frame

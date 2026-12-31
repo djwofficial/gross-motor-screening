@@ -9,10 +9,10 @@ An answer is drawn as unsure when its chance is below SURE_FROM, or when answers
 than that. An observation says what was seen. It is not a score and never says that a child failed.
 
 Where the answers come from, and what they were checked against. The shares of 1.2, 1.4, 1.5, 2.1, 2.3 and 3.1a are
-printed by `scripts/experiments/label_scoreboard.py`:
+printed by `scripts/experiments/questions/label_scoreboard.py`:
     1.1, 1.2       a time and a count, app.one_leg.lifts, which also sees a foot that is hidden behind the
                    standing leg. 1.1 against three cameras and a careful look at 399 stands, 1.2 against Marty's
-                   answers (`scripts/experiments/foot_up_rule.py`, 2026-12-23)
+                   answers (`scripts/experiments/questions/foot_up_rule.py`, 2026-12-23)
     1.4            app.one_leg.arm_travel, Theresia's answers (`arms_legs_rule.py`)
     1.5            app.one_leg.lean_off, Louise's answers (`one_leg_rule.py`): only "Clearly tips" is a YES
     2.1            the hops that features.clues counts, against the key

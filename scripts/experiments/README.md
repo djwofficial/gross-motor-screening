@@ -8,7 +8,19 @@ directly. The docstring at the top of each script has the method and the command
 files that are not in the repo: in-between results in `reports/`, or the team's answers in
 `runs/labels/` and `docs/`.
 
+| Folder | What is in it |
+|---|---|
+| [`task3_cleaning/`](task3_cleaning) | Finding and removing bad training data for the jump |
+| [`task3_models/`](task3_models) | Other models and clues for the jump |
+| [`questions/`](questions) | Rules behind the YES / NO answers on the result card |
+| [`label_check/`](label_check) | Tools for checking labels by eye |
+
+Run every script from the repo root. The two task 3 folders import from each other, so keep them
+side by side.
+
 ## Task 3: cleaning the training data
+
+Folder: `task3_cleaning/`
 
 | Script | What it does |
 |---|---|
@@ -32,6 +44,8 @@ files that are not in the repo: in-between results in `reports/`, or the team's 
 
 ## Task 3: models and clues
 
+Folder: `task3_models/`
+
 | Script | What it does |
 |---|---|
 | `t3_model_search.py` | Seven model types on four data versions, tuned with nested cross-validation (`reports/t3_model_search.txt`) |
@@ -46,8 +60,13 @@ files that are not in the repo: in-between results in `reports/`, or the team's 
 | `exp_t3_feet.py` * | "Feet in the picture" clues |
 | `t3_feet_out.py` * | Do the feet leave the picture in jumps that the finder misses? |
 | `exp_kee_t3.py` | Are KEE's own task 3 answers useful for the app? |
+| `t3_labels_as_inputs.py` | Do the yes/no labels of people help the forest? With shuffled labels as a control |
+| `t3_tabpfn.py` * | TabPFN v2 in place of the forest (needs the extra package `tabpfn`) |
+| `t3_fewer_children.py` * | Trains on 20, 40, 60 and 80 children |
 
 ## YES / NO questions on the result card
+
+Folder: `questions/`
 
 | Script | What it does |
 |---|---|
@@ -65,6 +84,8 @@ files that are not in the repo: in-between results in `reports/`, or the team's 
 | `label_scoreboard.py` | How far each YES or NO can be trusted |
 
 ## Checking labels by eye
+
+Folder: `label_check/`
 
 | Script | What it does |
 |---|---|

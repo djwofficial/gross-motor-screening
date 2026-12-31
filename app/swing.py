@@ -2,7 +2,7 @@
 
     chance(points, t) -> float | None        the chance (0 to 1) that both arms swing, for the card
     reach_late(points, t) -> tuple | None    two of the three numbers it comes from
-    measure(points, t) -> dict | None        up, and three older numbers (scripts/experiments/swing_measure.py)
+    measure(points, t) -> dict | None        up, and three older numbers (scripts/experiments/questions/swing_measure.py)
 
 None without a standing jump or with an arm out of sight. One camera is enough. The part that counts
 runs from 1.2 s before take-off until the feet land. Of the two arms the one that moves LESS counts:
@@ -17,7 +17,7 @@ when that one swings, both do. The direction does not matter (Daryn, 2026-12-21)
 The chance comes from the logarithms of the three. Freya answered 30 jumps and said No only 6 times, too few
 to learn where "still" ends. So WEIGHTS were learned from the key of the jumps of group B (Claude's
 look at stick figures from three cameras, blind, and the way of the arms in 3D), and Freya's answers are the
-test: `python scripts/experiments/key_rules.py`, 2026-12-23. Numbers: app/observe.py.
+test: `python scripts/experiments/questions/key_rules.py`, 2026-12-23. Numbers: app/observe.py.
 
 The hands start to move faster about 0.6 s before take-off (mean of 324 group B jumps), so 1.2 s holds
 the whole swing. The jump is the one that app/knees.py finds. An observation says what was seen. It is

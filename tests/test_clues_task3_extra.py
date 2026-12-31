@@ -1,5 +1,5 @@
 """Behaviour tests for the 13 extra task 3 clues "A" (Marty, 2026-11-25; from
-scripts/experiments/exp_t3_best.py)."""
+scripts/experiments/task3_models/exp_t3_best.py)."""
 
 import numpy as np
 import pytest

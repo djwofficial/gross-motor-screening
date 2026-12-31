@@ -12,7 +12,7 @@ Heat goes from 0 (nothing) to 1 (hot). What it stands for is in Evidence.about, 
 number as the bar under the video; tick is where a YES starts, for the questions that have a fixed limit.
 Hot is not good and not bad: a bent knee is wanted before a jump, a tipped body is not. How much of something
 is hot is a choice, made so that the clips with a YES and the clips with a NO look different:
-scripts/experiments/heat_scales.py prints how hot both get on group B.
+scripts/experiments/questions/heat_scales.py prints how hot both get on group B.
 """
 
 from __future__ import annotations

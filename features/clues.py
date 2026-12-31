@@ -288,7 +288,7 @@ def _task3_clues(p: np.ndarray, t: np.ndarray, events: list[dict]) -> dict[str, 
     return out
 
 
-# Task 3 extra clues "A": ported from scripts/experiments/exp_t3_best.py (jump_feats, bug 1 fixed:
+# Task 3 extra clues "A": ported from scripts/experiments/task3_models/exp_t3_best.py (jump_feats, bug 1 fixed:
 # the pre-jump windows stop before the first air frame). Windows in seconds around the first full
 # jump (air start a0, air end a1); every value in torso lengths, from BODY_25 points only.
 _T3_EXTRA_NAMES = CLUE_NAMES[3][5:]

@@ -23,7 +23,7 @@ camera uses instead, during the hops (from the first take-off to the last landin
     thigh_way    the same for the thigh
     pause_s      the longest pause between two hops (features.clues): a smooth run swings more
 
-WEIGHTS (first the constant) are from `python scripts/experiments/key_rules.py`, which also says how
+WEIGHTS (first the constant) are from `python scripts/experiments/questions/key_rules.py`, which also says how
 often the app was right on children it did not see. An observation says what was seen. It is not a score
 and never says that a child failed.
 """
