@@ -20,6 +20,21 @@ The models are trained on group B of the Korean multiview child motor developmen
 This is the code of our final report, *Live Analysis of Gross Motor Performance in Preschool Children
 Using Pose Estimation and Interpretable Movement Clues*.
 
+## Screenshots
+
+**Result cards**, one per attempt: the score, how sure the app is, and the YES / NO answers. A confidence
+below 0.55 is red (middle card), and an answer that is not reliable enough has a `?`.
+
+![Result cards of the app for a stand, a hop and a long jump](docs/images/result_cards.png)
+
+**Label videos** of the jump on the right: one slow-motion video per question, with heat on the body part that
+was measured.
+
+![Label videos of the app for a long jump, one stick figure per question](docs/images/label_videos.png)
+
+These three attempts are from the public dataset (CC0), which has body points and no video. The children are
+also in the training data, so the cards do not show how accurate the app is.
+
 ## How it works
 
 ```
@@ -51,7 +66,7 @@ scripts/    dataset tools, video tools, model comparison
             experiments/  one-off studies, grouped by topic
 reports/    saved results of the task 3 studies and the lists they read
 examples/   one fake try, to open in the replay
-docs/       pose points of our own (adult) practice clips, used by the tests
+docs/       pose points of our own (adult) practice clips, used by the tests, and the README pictures
 tests/      contracts/ (fixed interfaces) and behaviour tests
 ```
 

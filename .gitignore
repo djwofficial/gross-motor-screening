@@ -43,6 +43,7 @@ __pycache__/
 !/reports/t3_slow_video_2026-12-20_children.csv
 /docs/*
 !/docs/task_cards/
+!/docs/images/
 /docs/task_cards/*
 !/docs/task_cards/team_clips_27_try.zip
 /.audit/
