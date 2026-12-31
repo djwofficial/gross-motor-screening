@@ -11,6 +11,7 @@ The results for all three tasks are in the main [README](../README.md#results).
 | File | Written by | What it says |
 |---|---|---|
 | `t3_final_compare_2026-12-20.txt` | `task3_cleaning/t3_final_compare.py` | Does cleaning the training data help? |
+| `t3_combo_compare_2026-12-20.txt` | `task3_cleaning/t3_combo_compare.py` | More cleaning versions, F and G in the final report |
 | `t3_model_search.txt` | `task3_models/t3_model_search.py` | Seven tuned model types on four data versions |
 | `t3_child_context.txt` | `task3_models/t3_child_context.py` | Clues from the child's other attempts |
 | `t3_fewer_clues.txt` | `task3_models/t3_fewer_clues.py` | Fewer than the 17 clues |

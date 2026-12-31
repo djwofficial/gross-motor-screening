@@ -60,6 +60,9 @@ Folder: `task3_models/`
 | `exp_t3_feet.py` * | "Feet in the picture" clues |
 | `t3_feet_out.py` * | Do the feet leave the picture in jumps that the finder misses? |
 | `exp_kee_t3.py` | Are KEE's own task 3 answers useful for the app? |
+| `t3_labels_as_inputs.py` | Do the yes/no labels of people help the forest? With shuffled labels as a control |
+| `t3_tabpfn.py` | TabPFN v2 in place of the forest (needs the extra package `tabpfn`) |
+| `t3_fewer_children.py` | Trains on 20, 40, 60 and 80 children |
 
 ## YES / NO questions on the result card
 

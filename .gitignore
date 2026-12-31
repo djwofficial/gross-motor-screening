@@ -34,6 +34,7 @@ __pycache__/
 !/reports/filter4_cues.csv
 !/reports/filter4_labels_t3.csv
 !/reports/t3_child_context.txt
+!/reports/t3_combo_compare_2026-12-20.txt
 !/reports/t3_fewer_clues.txt
 !/reports/t3_filter4_compare_2026-12-20_seeds.csv
 !/reports/t3_final_compare_2026-12-20.txt

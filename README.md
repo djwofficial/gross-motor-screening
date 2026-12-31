@@ -142,11 +142,15 @@ No webcam or GPU is needed. Do the [setup](#setup) first, then run this from the
 4. Compare the models, about 7 minutes. This prints the numbers of
    [the model comparison](#random-forest-against-simpler-and-other-models) and of
    [the split by child](#why-we-split-by-child). The table
-   [Where each result comes from](#where-each-result-comes-from) says which results have no script here.
+   [Where each result comes from](#where-each-result-comes-from) lists the script of every other result.
    ```bash
    python scripts/compare_models.py --table runs/clue_table.csv
    ```
-5. Compare the cleaned training sets A to E of [task 3](#task-3-cleaning-the-training-data), about 5 minutes.
+5. Make the other numbers of Sections VI-A to VI-E of the report, with Tables IV and V and Figs. 5 and 6.
+   ```bash
+   python -m eval.paper_numbers --table runs/clue_table.csv --out runs/paper
+   ```
+6. Compare the cleaned training sets A to E of [task 3](#task-3-cleaning-the-training-data), about 5 minutes.
    ```bash
    python scripts/experiments/task3_cleaning/t3_final_compare.py --out runs/t3_final
    ```
@@ -182,17 +186,19 @@ the report by at most 0.002, so expect small differences in the third decimal.
 
 | Result | In the report | In this repo |
 |---|---|---|
-| Model comparison | Table IV | `scripts/compare_models.py` |
-| Confusion matrices | Fig. 5 | `scripts/compare_models.py` |
-| Bad clips found, others cleared | Table V | `scripts/compare_models.py`; no script for the ranges, the precision and the 90% setting |
-| Random split | Section VI-D | `scripts/compare_models.py` |
-| Gain over the one-clue rule | Section VI-A | no script |
-| Importance of the clues | Section VI-C | no script for leaving out one clue; `eval.report` prints another measure of importance |
-| Confidence limit | Section VI-E, Fig. 6 | no script |
+| Model comparison | Table IV | `eval/paper_numbers.py`, also `scripts/compare_models.py` |
+| Confusion matrices | Fig. 5 | `eval/paper_numbers.py`, also `scripts/compare_models.py` |
+| Bad clips found, others cleared | Table V | `eval/paper_numbers.py` |
+| Random split | Section VI-D | `eval/paper_numbers.py`, also `scripts/compare_models.py` |
+| Gain over the one-clue rule, score per camera | Section VI-A | `eval/paper_numbers.py` |
+| Importance of the clues | Section VI-C | `eval/paper_numbers.py` |
+| Confidence limit | Section VI-E, Fig. 6 | `eval/paper_numbers.py` |
 | Yes/no answers | Table VI | `scripts/experiments/questions/`; the answer files are not in the repo |
-| Observation labels as extra inputs | Section VI-G | `exp_kee_t3.py` (test 4) compares with and without the labels; the label file is not in the repo. No script for the shuffled labels, TabPFN and fewer children |
+| Observation labels as extra inputs | Section VI-G | `t3_labels_as_inputs.py`; the label file is not in the repo, because it has people's names |
+| TabPFN v2 | Section VI-G | `t3_tabpfn.py`; needs the extra package `tabpfn` |
+| Fewer children | Section VI-G | `t3_fewer_children.py` |
 | Cleaning, versions A to E | Table VII | `t3_final_compare.py`, saved in [reports/](reports/README.md) |
-| Cleaning, versions F and G | Table VII | `t3_combo_compare.py`; its output is not saved here |
+| Cleaning, versions F and G | Table VII | `t3_combo_compare.py`, saved in [reports/](reports/README.md) |
 | Live session | Section VI-I | not public, recordings of children |
 
 There are two kinds of kappa, so compare a kappa only with one of the same kind. The report uses
@@ -225,7 +231,8 @@ over the one-clue rule, with the 95% range when the children are drawn again:
 |---|---|---|---|
 | Gain in macro-F1 | +0.052 (+0.013 to +0.090) | +0.064 (+0.025 to +0.102) | +0.040 (-0.016 to +0.096) |
 
-For the jump the range includes zero, so a gain there is not certain.
+For the jump the range includes zero, so a gain there is not certain. The gain is measured on
+the clips of all folds together, so it differs a little from the difference between the fold means above.
 
 Confusion matrices of the random forest, share of each expert score:
 
@@ -322,7 +329,8 @@ Cleaning helped only a little. Version D is the one we would choose, and its ran
 the most, but we do not rely on it, because it is the best of nine versions compared on the same children.
 The app still uses the forest trained on all clips.
 
-Full output for A to E: [t3_final_compare_2026-12-20.txt](reports/t3_final_compare_2026-12-20.txt). The
+Full output: [A to E](reports/t3_final_compare_2026-12-20.txt) and
+[F and G](reports/t3_combo_compare_2026-12-20.txt). The
 other files in `reports/` are listed in [reports/README.md](reports/README.md). Three more studies started
 from version D: [other models, tuned](reports/t3_model_search.txt),
 [clues from the child's other attempts](reports/t3_child_context.txt) and
