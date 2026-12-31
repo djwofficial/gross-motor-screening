@@ -284,6 +284,11 @@ CI runs the same checks. Team rules and file owners: [AGENTS.md](AGENTS.md).
 
 Daryn (lead), Marty, Louise, Revallo, Freya, Theresia.
 
+## License
+
+Our code is under the [MIT License](LICENSE). The fonts in `app/fonts/` have their own license (SIL OFL
+1.1, files next to them). The dataset is CC0 and is not in this repo.
+
 ## References
 
 - Kim H. H. et al. (2023). GigaScience 12, giad039.
