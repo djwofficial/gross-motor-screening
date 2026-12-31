@@ -368,7 +368,7 @@ Theresia Mulyadi, National Tsing Hua University.
 
 ## License
 
-The fonts in `app/fonts/` have their own license (SIL OFL
+Our code is under the [MIT License](LICENSE). The fonts in `app/fonts/` have their own license (SIL OFL
 1.1, files next to them). The dataset is CC0 and is not in this repo.
 
 ## References
