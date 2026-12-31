@@ -190,7 +190,7 @@ the report by at most 0.002, so expect small differences in the third decimal.
 | Importance of the clues | Section VI-C | no script for leaving out one clue; `eval.report` prints another measure of importance |
 | Confidence limit | Section VI-E, Fig. 6 | no script |
 | Yes/no answers | Table VI | `scripts/experiments/questions/`; the answer files are not in the repo |
-| Observation labels as extra inputs | Section VI-G | no script |
+| Observation labels as extra inputs | Section VI-G | `exp_kee_t3.py` (test 4) compares with and without the labels; the label file is not in the repo. No script for the shuffled labels, TabPFN and fewer children |
 | Cleaning, versions A to E | Table VII | `t3_final_compare.py`, saved in [reports/](reports/README.md) |
 | Cleaning, versions F and G | Table VII | `t3_combo_compare.py`; its output is not saved here |
 | Live session | Section VI-I | not public, recordings of children |
